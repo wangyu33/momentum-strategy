@@ -340,6 +340,7 @@ def build_threshold_dual_signal(
     prices: pd.DataFrame,
     lookback: int,
     absolute_threshold: float = DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
+    absolute_exit_threshold: float | None = None,
     weak_trend_defensive_weight: float = DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT,
     cash_exit_threshold: float = DEFAULT_DUAL_CASH_EXIT_THRESHOLD,
     signal_quality_method: str = "raw",
@@ -390,6 +391,8 @@ def build_threshold_dual_signal(
     target_exposure = pd.Series(index=prices.index, dtype="float64", name="target_exposure")
     current_momentum = pd.Series(index=prices.index, dtype="float64", name="current_momentum")
     prev_signal: str | None = None
+    exit_threshold = absolute_threshold if absolute_exit_threshold is None else float(absolute_exit_threshold)
+    in_risk = False
 
     for dt_idx in prices.index:
         prev_risk = prev_signal if prev_signal in active_risk_codes else None
@@ -425,31 +428,37 @@ def build_threshold_dual_signal(
             target_exposure.loc[dt_idx] = 0.0
             current_momentum.loc[dt_idx] = float("nan")
             prev_signal = None
+            in_risk = False
         elif both_weak_for_cash:
             signal.loc[dt_idx] = pd.NA
             target_exposure.loc[dt_idx] = 0.0
             current_momentum.loc[dt_idx] = max(float(r_score), float(d_score))
             prev_signal = None
-        elif pd.notna(r_score) and r_score > absolute_threshold:
+            in_risk = False
+        elif pd.notna(r_score) and r_score > (exit_threshold if in_risk else absolute_threshold):
             signal.loc[dt_idx] = r_asset
             target_exposure.loc[dt_idx] = 1.0
             current_momentum.loc[dt_idx] = float(r_score)
             prev_signal = str(r_asset) if r_asset else None
+            in_risk = True
         elif pd.notna(r_score) and r_score > 0 and pd.notna(d_asset):
             signal.loc[dt_idx] = d_asset
             target_exposure.loc[dt_idx] = weak_trend_defensive_weight
             current_momentum.loc[dt_idx] = float(r_score)
             prev_signal = str(d_asset) if d_asset else None
+            in_risk = False
         elif pd.notna(d_asset):
             signal.loc[dt_idx] = d_asset
             target_exposure.loc[dt_idx] = 1.0 if pd.notna(d_score) and d_score > 0 else 0.0
             current_momentum.loc[dt_idx] = float(d_score) if pd.notna(d_score) else float("nan")
             prev_signal = str(d_asset) if d_asset else None
+            in_risk = False
         else:
             signal.loc[dt_idx] = pd.NA
             target_exposure.loc[dt_idx] = 0.0
             current_momentum.loc[dt_idx] = float("nan")
             prev_signal = None
+            in_risk = False
 
     return signal, target_exposure, current_momentum, momentum.max(axis=1, skipna=True).rename("max_momentum")
 

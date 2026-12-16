@@ -23,10 +23,16 @@ DEFAULT_HISTORY_START = pd.Timestamp("2012-01-01")
 DEFAULT_FEE_RATE = 0.0003
 DEFAULT_SLIPPAGE_RATE = 0.0002
 DEFAULT_CASH_THRESHOLD = None
-DEFAULT_STRATEGY_NAME = "threshold_boll_extreme_cap"
+DEFAULT_STRATEGY_NAME = "threshold_hysteresis_boll_extreme_cap"
 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD = 0.05
+# 风险池退出滞回阈值：新进风险池仍需 > 5%，已持风险资产时跌破 2% 才退回防守池。
+# 设成与 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD 相同即关闭滞回带。
+DEFAULT_ABSOLUTE_MOMENTUM_EXIT_THRESHOLD = 0.02
 DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT = 1.00
 DEFAULT_DUAL_CASH_EXIT_THRESHOLD = 0.0
+# 同标的微调仓死区：主信号标的未变且单日仓位变动小于该值时沿用前一日目标仓位，
+# 过滤分位压仓线性插值产生的小幅碎单；设为 <= 0 即关闭。
+DEFAULT_SAME_ASSET_REBALANCE_DEADBAND = 0.15
 # 布林带过热压仓分两层，各自独立开关：值 >= 1.0 表示该层关闭。
 # 普通层（cap）实测为纯负贡献：开启时以 0.50pp CAGR 换取 0.11pp 回撤，性价比差，故关闭。
 DEFAULT_BOLL_HOT_CAP = 1.00

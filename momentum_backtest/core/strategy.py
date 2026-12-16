@@ -17,6 +17,7 @@ from .backtest import (
 )
 from .config import (
     DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
+    DEFAULT_ABSOLUTE_MOMENTUM_EXIT_THRESHOLD,
     DEFAULT_ASSET_PERCENTILE_CAP_CODES,
     DEFAULT_ASSET_PERCENTILE_CAP_EXTREME_CAP,
     DEFAULT_ASSET_PERCENTILE_CAP_HIGH,
@@ -56,6 +57,7 @@ from .config import (
     DEFAULT_REGIME_MIX_VOLUME_RATIO_CUT,
     DEFAULT_REGIME_MIX_VOLUME_SHORT_RATIO_CUT,
     DEFAULT_RISK_POOL_INCLUDE_TREASURY,
+    DEFAULT_SAME_ASSET_REBALANCE_DEADBAND,
     DEFAULT_SIGNAL_LEADER_MARGIN,
     DEFAULT_SIGNAL_QUALITY_METHOD,
     DEFAULT_SIGNAL_SLOPE_PENALTY,
@@ -436,6 +438,30 @@ def apply_min_rebalance_threshold_to_target_weights(
         desired = adjusted.loc[dt_idx]
         turnover = float((desired - previous).abs().sum())
         if turnover < threshold:
+            adjusted.loc[dt_idx] = previous
+            blocked.loc[dt_idx] = True
+        else:
+            previous = desired.copy()
+    return adjusted, blocked
+
+
+def apply_same_asset_rebalance_deadband_to_target_weights(
+    target_weights: pd.DataFrame,
+    threshold: float,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """同标的微调仓死区：主信号标的未切换且单日仓位变动小于 threshold 时沿用前日权重。"""
+    adjusted = target_weights.copy()
+    blocked = pd.Series(False, index=adjusted.index, dtype=bool, name="rebalance_threshold_blocked")
+    if threshold <= 0 or adjusted.empty:
+        return adjusted, blocked
+
+    previous = adjusted.iloc[0].copy()
+    for dt_idx in adjusted.index[1:]:
+        desired = adjusted.loc[dt_idx]
+        prev_code = previous.idxmax() if float(previous.max()) > 1e-12 else None
+        curr_code = desired.idxmax() if float(desired.max()) > 1e-12 else None
+        turnover = float((desired - previous).abs().sum())
+        if prev_code is not None and prev_code == curr_code and 1e-12 < turnover < threshold:
             adjusted.loc[dt_idx] = previous
             blocked.loc[dt_idx] = True
         else:
@@ -1538,6 +1564,7 @@ def run_default_strategy(
         fee_rate=fee_rate,
         slippage_rate=slippage_rate,
         absolute_threshold=DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
+        absolute_exit_threshold=DEFAULT_ABSOLUTE_MOMENTUM_EXIT_THRESHOLD,
         weak_trend_defensive_weight=DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT,
         cash_exit_threshold=DEFAULT_DUAL_CASH_EXIT_THRESHOLD,
         risk_codes=list(RISK_CODES),
@@ -1566,6 +1593,12 @@ def run_default_strategy(
             target_weights,
             window=DEFAULT_MA_TREND_WINDOW,
             cut=DEFAULT_MA_TREND_CUT,
+        )
+    rebalance_deadband_blocked = pd.Series(False, index=target_weights.index, dtype=bool, name="rebalance_threshold_blocked")
+    if DEFAULT_SAME_ASSET_REBALANCE_DEADBAND > 0:
+        target_weights, rebalance_deadband_blocked = apply_same_asset_rebalance_deadband_to_target_weights(
+            target_weights,
+            threshold=DEFAULT_SAME_ASSET_REBALANCE_DEADBAND,
         )
     result, _ = run_target_weights_strategy(
         prices,
@@ -1603,6 +1636,7 @@ def run_default_strategy(
     result["extra_cap_triggered"] = (
         asset_pct_cap_triggered.reindex(result.index).fillna(False)
         | boll_hot_triggered.reindex(result.index).fillna(False)
+        | boll_extreme_hot_triggered.reindex(result.index).fillna(False)
     )
     result["extra_cap_reason"] = pd.Series(pd.NA, index=result.index, dtype="object")
     result.loc[result["asset_momentum_percentile_cap_triggered"], "extra_cap_reason"] = "asset_momentum_percentile_cap"
@@ -1610,5 +1644,6 @@ def run_default_strategy(
     result.loc[result["boll_extreme_hot_cap_triggered"], "extra_cap_reason"] = "boll_extreme_hot_cap"
     if ma_trend_triggered is not None:
         result["ma_trend_triggered"] = ma_trend_triggered.reindex(result.index).fillna(False)
+    result["rebalance_threshold_blocked"] = rebalance_deadband_blocked.reindex(result.index).fillna(False)
     result = pd.concat([result, target_weights.add_prefix("target_weight_")], axis=1)
     return result, trades
