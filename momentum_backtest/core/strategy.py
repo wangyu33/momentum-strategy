@@ -32,6 +32,15 @@ from .config import (
     DEFAULT_BOLL_EXTREME_HOT_CAP,
     DEFAULT_BOLL_HOT_BANDWIDTH_PCT,
     DEFAULT_BOLL_HOT_CAP,
+    DEFAULT_BULL_DIP_ENABLED,
+    DEFAULT_BULL_DIP_EXIT_MA_WINDOW,
+    DEFAULT_BULL_DIP_MAX_HOLD_DAYS,
+    DEFAULT_BULL_DIP_MAX_WEIGHT,
+    DEFAULT_BULL_DIP_RET_CUT,
+    DEFAULT_BULL_DIP_RET_WINDOW,
+    DEFAULT_BULL_DIP_RSI_CUT,
+    DEFAULT_BULL_DIP_RSI_WINDOW,
+    DEFAULT_BULL_DIP_TREND_MA_WINDOW,
     DEFAULT_CLOSE_TOP2_GAP,
     DEFAULT_CLOSE_TOP2_RISK_CAP,
     DEFAULT_DUAL_CASH_EXIT_THRESHOLD,
@@ -467,6 +476,89 @@ def apply_same_asset_rebalance_deadband_to_target_weights(
         else:
             previous = desired.copy()
     return adjusted, blocked
+
+
+def apply_idle_cash_bull_dip_to_target_weights(
+    prices: pd.DataFrame,
+    target_weights: pd.DataFrame,
+    *,
+    candidate_codes: list[str] | None = None,
+    max_weight: float = DEFAULT_BULL_DIP_MAX_WEIGHT,
+    rsi_window: int = DEFAULT_BULL_DIP_RSI_WINDOW,
+    rsi_cut: float = DEFAULT_BULL_DIP_RSI_CUT,
+    ret_window: int = DEFAULT_BULL_DIP_RET_WINDOW,
+    ret_cut: float = DEFAULT_BULL_DIP_RET_CUT,
+    exit_ma_window: int = DEFAULT_BULL_DIP_EXIT_MA_WINDOW,
+    max_hold_days: int = DEFAULT_BULL_DIP_MAX_HOLD_DAYS,
+    trend_ma_window: int = DEFAULT_BULL_DIP_TREND_MA_WINDOW,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    """牛市闲置现金恐慌抄底：仅利用主策略留出的闲置现金（上限 max_weight），对年线之上急杀的权益 ETF 做短线反弹。"""
+    adjusted = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
+    triggered = pd.Series(False, index=adjusted.index, dtype=bool, name="bull_dip_triggered")
+    dip_code = pd.Series(pd.NA, index=adjusted.index, dtype="object", name="bull_dip_code")
+    if max_weight <= 0 or adjusted.empty:
+        return adjusted, triggered, dip_code
+
+    pool = [
+        str(code)
+        for code in (
+            [c for c in RISK_CODES if c != DEFAULT_STRESS_BOND_CODE]
+            if candidate_codes is None
+            else candidate_codes
+        )
+        if str(code) in prices.columns and str(code) in adjusted.columns
+    ]
+    if not pool:
+        return adjusted, triggered, dip_code
+
+    delta = prices[pool].diff()
+    avg_gain = delta.clip(lower=0.0).rolling(rsi_window, min_periods=rsi_window).mean()
+    avg_loss = (-delta.clip(upper=0.0)).rolling(rsi_window, min_periods=rsi_window).mean().replace(0.0, pd.NA)
+    rsi = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    ret_n = prices[pool] / prices[pool].shift(ret_window) - 1.0
+    exit_ma = prices[pool].rolling(exit_ma_window, min_periods=exit_ma_window).mean()
+    trend_ma = prices[pool].rolling(trend_ma_window, min_periods=trend_ma_window).mean()
+
+    dip_weights = pd.DataFrame(0.0, index=adjusted.index, columns=pool)
+    active_code: str | None = None
+    hold_days = 0
+    for dt_idx in adjusted.index:
+        if active_code is not None:
+            hold_days += 1
+            exit_val = exit_ma.loc[dt_idx, active_code]
+            price_val = prices.loc[dt_idx, active_code]
+            if (pd.notna(exit_val) and pd.notna(price_val) and float(price_val) > float(exit_val)) or hold_days >= max_hold_days:
+                active_code = None
+                hold_days = 0
+        if active_code is None:
+            rsi_row = rsi.loc[dt_idx].dropna()
+            ret_row = ret_n.loc[dt_idx].dropna()
+            cands = [
+                code
+                for code in rsi_row.index
+                if code in ret_row.index
+                and float(rsi_row[code]) < rsi_cut
+                and float(ret_row[code]) < ret_cut
+                and pd.notna(trend_ma.loc[dt_idx, code])
+                and pd.notna(prices.loc[dt_idx, code])
+                and float(prices.loc[dt_idx, code]) > float(trend_ma.loc[dt_idx, code])
+            ]
+            if cands:
+                active_code = min(cands, key=lambda code: float(ret_row[code]))
+                hold_days = 0
+        if active_code is not None:
+            dip_weights.loc[dt_idx, active_code] = 1.0
+
+    idle_cash = (1.0 - adjusted.sum(axis=1)).clip(lower=0.0)
+    for code in pool:
+        add_w = (dip_weights[code] * idle_cash).clip(upper=max_weight)
+        active_mask = add_w > 1e-12
+        if active_mask.any():
+            adjusted.loc[active_mask, code] = adjusted.loc[active_mask, code] + add_w.loc[active_mask]
+            triggered.loc[active_mask] = True
+            dip_code.loc[active_mask] = code
+
+    return adjusted, triggered, dip_code
 
 
 def build_absolute_momentum_threshold_series(
@@ -1600,6 +1692,14 @@ def run_default_strategy(
             target_weights,
             threshold=DEFAULT_SAME_ASSET_REBALANCE_DEADBAND,
         )
+    bull_dip_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="bull_dip_triggered")
+    bull_dip_code = pd.Series(pd.NA, index=target_weights.index, dtype="object", name="bull_dip_code")
+    if DEFAULT_BULL_DIP_ENABLED and DEFAULT_BULL_DIP_MAX_WEIGHT > 0:
+        target_weights, bull_dip_triggered, bull_dip_code = apply_idle_cash_bull_dip_to_target_weights(
+            prices,
+            target_weights,
+            max_weight=DEFAULT_BULL_DIP_MAX_WEIGHT,
+        )
     result, _ = run_target_weights_strategy(
         prices,
         selected,
@@ -1645,5 +1745,7 @@ def run_default_strategy(
     if ma_trend_triggered is not None:
         result["ma_trend_triggered"] = ma_trend_triggered.reindex(result.index).fillna(False)
     result["rebalance_threshold_blocked"] = rebalance_deadband_blocked.reindex(result.index).fillna(False)
+    result["bull_dip_triggered"] = bull_dip_triggered.reindex(result.index).fillna(False)
+    result["bull_dip_code"] = bull_dip_code.reindex(result.index)
     result = pd.concat([result, target_weights.add_prefix("target_weight_")], axis=1)
     return result, trades
