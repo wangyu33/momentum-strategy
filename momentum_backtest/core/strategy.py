@@ -32,6 +32,7 @@ from .config import (
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
     DEFAULT_ASSET_VOL_CAP_TARGET,
     DEFAULT_ASSET_VOL_CAP_WINDOW,
     DEFAULT_BOLL_EXTREME_HOT_BANDWIDTH_PCT,
@@ -50,10 +51,9 @@ from .config import (
     DEFAULT_DUAL_CASH_EXIT_THRESHOLD,
     DEFAULT_FEE_RATE,
     DEFAULT_IDLE_CASH_ETF_COST_RATE,
-    DEFAULT_IDLE_CASH_FALLBACK_CODE,
+    DEFAULT_IDLE_CASH_PARK_CHAIN,
     DEFAULT_IDLE_CASH_PARK_ENABLED,
     DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
-    DEFAULT_IDLE_CASH_PRIMARY_CODE,
     DEFAULT_LOOKBACK,
     DEFAULT_MA_TREND_CUT,
     DEFAULT_MA_TREND_WINDOW,
@@ -254,9 +254,10 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     redeploy_mom_lookback: int = DEFAULT_LOOKBACK,
     redeploy_mom_cut: float = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
     redeploy_ma_window: int = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
+    redeploy_rank: str = DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
     excluded_redeploy_codes: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series]:
-    """第 6 层：单标的 20 日年化波动率超过 22% 时反波缩放，释放仓位转投低波上涨标的。"""
+    """第 6 层：单标的 20 日年化波动率超过 22% 时反波缩放，释放仓位按夏普排序（mom25/vol20）转投低波上涨标的。"""
     base = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
     vol_cap_triggered = pd.Series(False, index=base.index, dtype=bool, name="vol_cap_triggered")
     vol_cap_scale = pd.Series(1.0, index=base.index, dtype="float64", name="vol_cap_scale")
@@ -288,7 +289,8 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
                 & (prices[redep_cols] > ma)
                 & (vol[redep_cols] < float(vol_cap))
             )
-            masked = mom.where(elig)
+            rank_metric = (mom / vol[redep_cols].clip(lower=0.05)) if redeploy_rank == "sharpe" else mom
+            masked = rank_metric.where(elig)
             has_cand = masked.notna().any(axis=1) & capped_mask
             if has_cand.any():
                 for dt_idx, best_code in masked.loc[has_cand].idxmax(axis=1).items():
@@ -407,11 +409,10 @@ def apply_idle_cash_park_to_target_weights(
     prices: pd.DataFrame,
     target_weights: pd.DataFrame,
     *,
-    primary_code: str = DEFAULT_IDLE_CASH_PRIMARY_CODE,
-    fallback_code: str = DEFAULT_IDLE_CASH_FALLBACK_CODE,
+    park_chain: list[str] | tuple[str, ...] | None = None,
     min_idle_weight: float = DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
-    """第 9 层：剩余闲置现金 > 15% 时停泊 T+0 场内债基/货基（主选 511220，兜底 511880）。"""
+    """第 9 层：剩余闲置现金 > 15% 时按接力链停泊 T+0 场内债基/货基（511520 -> 511220 -> 511880）。"""
     adjusted = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
     park_triggered = pd.Series(False, index=adjusted.index, dtype=bool, name="idle_park_triggered")
     park_code = pd.Series(pd.NA, index=adjusted.index, dtype="object", name="idle_park_code")
@@ -419,17 +420,17 @@ def apply_idle_cash_park_to_target_weights(
         return adjusted, park_triggered, park_code
 
     idle = (1.0 - adjusted.sum(axis=1)).clip(lower=0.0)
-    eligible = idle > float(min_idle_weight)
-    primary_ok = eligible & (primary_code in prices.columns) & (prices[primary_code].notna() if primary_code in prices.columns else False)
-    fallback_ok = eligible & (~primary_ok) & (fallback_code in prices.columns) & (prices[fallback_code].notna() if fallback_code in prices.columns else False)
-    if primary_code in adjusted.columns and primary_ok.any():
-        adjusted.loc[primary_ok, primary_code] += idle.loc[primary_ok]
-        park_triggered.loc[primary_ok] = True
-        park_code.loc[primary_ok] = primary_code
-    if fallback_code in adjusted.columns and fallback_ok.any():
-        adjusted.loc[fallback_ok, fallback_code] += idle.loc[fallback_ok]
-        park_triggered.loc[fallback_ok] = True
-        park_code.loc[fallback_ok] = fallback_code
+    remaining = idle > float(min_idle_weight)
+    effective_chain = list(DEFAULT_IDLE_CASH_PARK_CHAIN if park_chain is None else park_chain)
+    for code in effective_chain:
+        if code not in prices.columns or code not in adjusted.columns:
+            continue
+        ok = remaining & prices[code].notna()
+        if ok.any():
+            adjusted.loc[ok, code] += idle.loc[ok]
+            park_triggered.loc[ok] = True
+            park_code.loc[ok] = code
+            remaining = remaining & (~ok)
     return adjusted, park_triggered, park_code
 
 
@@ -440,7 +441,7 @@ def run_default_strategy(
     slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
     market_proxy: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """运行当前正式基线（threshold_hysteresis_volcap22_credit，9 层顺序串联）。"""
+    """运行当前正式基线（threshold_hysteresis_volcap22_policybond，9 层顺序串联）。"""
     del market_proxy  # 保留参数签名以兼容监控与外部调用
 
     # 第 1-2 层：25 日斜率惩罚质量分 + 滞回双池（进 5% / 出 2%）
@@ -503,6 +504,7 @@ def run_default_strategy(
                 redeploy_mom_lookback=DEFAULT_LOOKBACK,
                 redeploy_mom_cut=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
                 redeploy_ma_window=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
+                redeploy_rank=DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
             )
         )
 
@@ -524,15 +526,14 @@ def run_default_strategy(
             max_weight=DEFAULT_BULL_DIP_MAX_WEIGHT,
         )
 
-    # 第 9 层：剩余闲置现金停泊 511220 城投债 / 511880 银华日利
+    # 第 9 层：剩余闲置现金按 511520 政金债券 -> 511220 城投债 -> 511880 银华日利 停泊
     idle_park_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="idle_park_triggered")
     idle_park_code = pd.Series(pd.NA, index=target_weights.index, dtype="object", name="idle_park_code")
     if DEFAULT_IDLE_CASH_PARK_ENABLED:
         target_weights, idle_park_triggered, idle_park_code = apply_idle_cash_park_to_target_weights(
             prices,
             target_weights,
-            primary_code=DEFAULT_IDLE_CASH_PRIMARY_CODE,
-            fallback_code=DEFAULT_IDLE_CASH_FALLBACK_CODE,
+            park_chain=list(DEFAULT_IDLE_CASH_PARK_CHAIN),
             min_idle_weight=DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
         )
 

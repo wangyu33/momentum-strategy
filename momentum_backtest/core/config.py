@@ -23,7 +23,7 @@ DEFAULT_HISTORY_START = pd.Timestamp("2012-01-01")
 DEFAULT_FEE_RATE = 0.0003
 DEFAULT_SLIPPAGE_RATE = 0.0002
 DEFAULT_CASH_THRESHOLD = None
-DEFAULT_STRATEGY_NAME = "threshold_hysteresis_volcap22_credit"
+DEFAULT_STRATEGY_NAME = "threshold_hysteresis_volcap22_policybond"
 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD = 0.05
 # 风险池退出滞回阈值：新进风险池仍需 > 5%，已持风险资产时跌破 2% 才退回防守池。
 # 设成与 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD 相同即关闭滞回带。
@@ -66,8 +66,8 @@ DEFAULT_BULL_DIP_EXIT_MA_WINDOW = 5
 DEFAULT_BULL_DIP_MAX_HOLD_DAYS = 6
 DEFAULT_BULL_DIP_TREND_MA_WINDOW = 250
 DEFAULT_RISK_POOL_INCLUDE_TREASURY = True
-# 单标的尾波上限 + 冷静趋势再配置（Moreira-Muir Volatility-Managed Barbell）：
-# 主标的近 20 日年化波动率超过 22% 时按 target/vol20 压仓（下限 30%），释放仓位转投站上年线且动量 > 5%、波动率 < 22% 的最强低波标的。
+# 单标的尾波上限 + 冷静趋势夏普再配置（Moreira-Muir Volatility-Managed Barbell）：
+# 主标的近 20 日年化波动率超过 22% 时按 target/vol20 压仓（下限 30%），释放仓位按 mom25/vol20 夏普排序转投站上年线且动量 > 5%、波动率 < 22% 的低波标的。
 DEFAULT_ASSET_VOL_CAP_ENABLED = True
 DEFAULT_ASSET_VOL_CAP_WINDOW = 20
 DEFAULT_ASSET_VOL_CAP_TARGET = 0.22
@@ -75,11 +75,13 @@ DEFAULT_ASSET_VOL_CAP_FLOOR = 0.30
 DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED = True
 DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT = 0.05
 DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW = 250
-# 闲置现金真实 T+0 场内债基/货基停泊：剩余闲置现金 > 15% 时停泊城投债 ETF（上市前由银华日利兜底），场内免佣按单边 1bp 计。
+DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK = "sharpe"
+# 闲置现金真实 T+0 场内债基/货基停泊：剩余闲置现金 > 15% 时优先停泊政金债券 ETF（511520），上市前由城投债（511220）-> 银华日利（511880）接力；场内免佣按单边 1bp 计。
 DEFAULT_IDLE_CASH_PARK_ENABLED = True
 DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT = 0.15
-DEFAULT_IDLE_CASH_PRIMARY_CODE = "511220"
-DEFAULT_IDLE_CASH_FALLBACK_CODE = "511880"
+DEFAULT_IDLE_CASH_PRIMARY_CODE = "511520"
+DEFAULT_IDLE_CASH_FALLBACK_CODE = "511220"
+DEFAULT_IDLE_CASH_PARK_CHAIN = ["511520", "511220", "511880"]
 DEFAULT_IDLE_CASH_ETF_COST_RATE = 0.0001
 
 FIXED_ETF_POOL = [
@@ -103,6 +105,7 @@ STRESS_BOND_ETF = {
 }
 
 IDLE_CASH_PARK_ETFS = [
+    {"theme": "政金债券ETF", "code": "511520", "name": "政金债券ETF", "sina_symbol": "sh511520"},
     {"theme": "城投债ETF", "code": "511220", "name": "城投债ETF", "sina_symbol": "sh511220"},
     {"theme": "银华日利", "code": "511880", "name": "银华日利", "sina_symbol": "sh511880"},
 ]
