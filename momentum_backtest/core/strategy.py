@@ -1,4 +1,4 @@
-"""纯 ETF 动量正式策略主链（9 层流水线：V2+Credit）。"""
+"""纯 ETF 动量正式策略主链（8 层精简流水线：C3 = M1 去 15% 死区 + 去 512890）。"""
 
 from __future__ import annotations
 
@@ -469,7 +469,7 @@ def run_default_strategy(
     slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
     market_proxy: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """运行当前正式基线（threshold_hysteresis_macd_volcap22_policybond，9 层顺序串联）。"""
+    """运行当前正式基线（threshold_hysteresis_macd_volcap22_policybond_c3，8 层顺序串联，11 只 ETF）。"""
     del market_proxy  # 保留参数签名以兼容监控与外部调用
 
     # 第 1-2 层：25 日斜率惩罚质量分 + 滞回双池（进 5% / 出 2%）
