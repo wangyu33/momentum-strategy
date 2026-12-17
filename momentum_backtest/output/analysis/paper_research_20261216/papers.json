@@ -1,0 +1,119 @@
+{
+  "openalex": {
+    "Momentum Turning Points / Crashes": [
+      {
+        "error": "HTTP Error 400: Bad Request"
+      }
+    ],
+    "Frog in the Pan / Path-Dependent Momentum": [
+      {
+        "error": "HTTP Error 400: Bad Request"
+      }
+    ],
+    "52-Week High / Anchoring Cross-Asset Momentum": [
+      {
+        "error": "HTTP Error 400: Bad Request"
+      }
+    ],
+    "Change-Point Detection Trend Following": [
+      {
+        "error": "HTTP Error 400: Bad Request"
+      }
+    ],
+    "Adaptive / Tactical ETF Asset Allocation": [
+      {
+        "error": "HTTP Error 400: Bad Request"
+      }
+    ]
+  },
+  "arxiv_recent": {
+    "qfin_momentum_regime": [
+      {
+        "date": "2026-11-15",
+        "title": "Dynamic Spatio-Temporal Graph Attention Networks with Nested Clustered Optimization for Multi-Asset Portfolios",
+        "authors": " Supriadi",
+        "url": "http://arxiv.org/abs/2611.19903v1",
+        "summary": "Nested Clustered Optimization (NCO) insulates asset allocation from Markowitz covariance ill-conditioning. However, classical tree clustering relies on static pairwise Pearson correlation, failing to capture time-varying, asymmetric downside risk contagion acr"
+      },
+      {
+        "date": "2026-11-03",
+        "title": "Mitigating Return Drag and Regime Whipsaws in Sector Rotation: An Asymmetric Downside-Aware Nested Clustered Optimization Framework",
+        "authors": " Supriadi",
+        "url": "http://arxiv.org/abs/2611.05310v1",
+        "summary": "Hierarchical clustering and Nested Clustered Optimization (NCO) mitigate the mathematical ill-conditioning of classical Markowitz covariance matrices. However, two structural vulnerabilities persist in equity markets: (1) symmetric variance penalizes upside an"
+      },
+      {
+        "date": "2026-11-02",
+        "title": "Penalize the Common Trade: A Collision-Aware Layer for Learned Portfolios",
+        "authors": "Eric Benhamou, Jean-Jacques Ohana, Beatrice Guez",
+        "url": "http://arxiv.org/abs/2611.03453v1",
+        "summary": "Different learning systems can make nearly the same trade when they share data, objectives, or representations. The market then sees decision concentration even if the models look diverse. We call exposure to this shared direction a signal collision. A linear-"
+      },
+      {
+        "date": "2026-10-27",
+        "title": "Simple Portfolios that Deliver Consistent Decent Returns",
+        "authors": "Oskar Edén Wallberg, Alexander Karolin",
+        "url": "http://arxiv.org/abs/2610.36491v1",
+        "summary": "Portfolio construction has been studied extensively in both academia and industry. Its applications range from pension funds and hedge funds to private savings. The academic literature centers on methodology, commonly evaluated in settings that allow short sel"
+      },
+      {
+        "date": "2026-07-04",
+        "title": "A Spectral Generalisation of the Variance Ratio: Eigenstructure of Long-Horizon Portfolio Covariance and a Multi-Memory Factor Model of U.S. Equity Returns",
+        "authors": "Anders G Frøseth",
+        "url": "http://arxiv.org/abs/2607.03858v1",
+        "summary": "We propose a multivariate generalisation of the Lo-MacKinlay (1988) variance ratio that decomposes long-horizon equity-return dynamics into separate return-channel and volatility-channel memory components across the cross-section of asset returns. The framewor"
+      },
+      {
+        "date": "2026-06-07",
+        "title": "Stock Investment: The p-index Approach",
+        "authors": "Xinzhao Xie, Bopei Nie, Kuo-Ping Chang",
+        "url": "http://arxiv.org/abs/2606.08569v1",
+        "summary": "This paper has used European put option to construct the p-index risk measure to evaluate the performance of different investment strategies in China's SSE 50 index and the US SP500 index during 2018-2023. The p-index measures the insurance fee for each insure"
+      }
+    ],
+    "qfin_online_portfolio": [
+      {
+        "date": "2026-11-02",
+        "title": "Penalize the Common Trade: A Collision-Aware Layer for Learned Portfolios",
+        "authors": "Eric Benhamou, Jean-Jacques Ohana, Beatrice Guez",
+        "url": "http://arxiv.org/abs/2611.03453v1",
+        "summary": "Different learning systems can make nearly the same trade when they share data, objectives, or representations. The market then sees decision concentration even if the models look diverse. We call exposure to this shared direction a signal collision. A linear-"
+      },
+      {
+        "date": "2026-10-20",
+        "title": "Market Regime-Based Multi-Asset Portfolio Optimization Using Nested Clustered Optimization for Tactical Asset Allocation",
+        "authors": " Supriadi, Bambang Siswoyo",
+        "url": "http://arxiv.org/abs/2610.27751v4",
+        "summary": "We investigate the interaction between market regime detection and Nested Clustered Optimization (NCO) for tactical asset allocation across heterogeneous multi-asset portfolios. The central empirical question is whether conditioning the NCO pipeline, encompass"
+      },
+      {
+        "date": "2026-10-17",
+        "title": "Rachev-Ratio Portfolio Optimization with TimeGAN Scenarios: Replacement versus Supplementation",
+        "authors": "Yifan He",
+        "url": "http://arxiv.org/abs/2610.24544v1",
+        "summary": "This study evaluates the reliability and investment consequences of scenarios from a specified time-series generative adversarial network (TimeGAN) in Rachev-ratio portfolio allocation. Using 12 exchange-traded funds, we compare historical, replacement and hyb"
+      },
+      {
+        "date": "2026-07-06",
+        "title": "Screening-Off Information and Conditional Risk in Portfolio Choice",
+        "authors": "Alejandro Rodriguez Dominguez",
+        "url": "http://arxiv.org/abs/2607.05320v3",
+        "summary": "Conditional portfolio models estimate risk relative to a chosen information set, yet rarely test whether that information removes common cross-asset dependence. When it does not, systematic risk may be treated as idiosyncratic, distorting portfolios and attain"
+      },
+      {
+        "date": "2026-07-02",
+        "title": "Is Trend Still Your Friend?: A Microstructural Account of the Demise of Short-Term Trend-Following",
+        "authors": "Jutta G. Kurth, Zoltan Eisler, Adam Rej",
+        "url": "http://arxiv.org/abs/2607.01550v1",
+        "summary": "Systematic trend following has, on average, been profitable for at least two centuries; yet since approximately 2009, short-term trends have ceased to deliver reliable returns. Using a cross-section of roughly 100 liquid futures contracts spanning 1995-2025, t"
+      },
+      {
+        "date": "2026-07-01",
+        "title": "End-to-End Parametric Portfolio Policies for Cross-Asset Futures Timing: When Do AI Models Beat Simple Rules?",
+        "authors": "Austin Pollok, Kevin Robik",
+        "url": "http://arxiv.org/abs/2607.00475v1",
+        "summary": "Timing-based tilts across asset classes can drive much of the risk and return of a diversified cross-asset portfolio. The standard approach forecasts returns and then optimizes weights. We instead study an end-to-end AI-based policy that maps market states dir"
+      }
+    ]
+  }
+}

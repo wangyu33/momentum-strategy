@@ -25,6 +25,8 @@ artifacts/
 momentum_backtest/output/*
 !momentum_backtest/output/core/
 !momentum_backtest/output/core/**
+!momentum_backtest/output/analysis/
+!momentum_backtest/output/analysis/**
 domestic_etf_defensive_backtest/output/
 international_ma_backtest/output/
 international_risk_parity_backtest/output/

@@ -2,6 +2,8 @@
 
 本项目是完全独立的纯场内 ETF 动量轮动工程（与 `value_strategy/` 零耦合），只保留正式链路：**正式回测**、**每日飞书通知**、**盘后动量榜单**与**本地桌面端**。
 
+- 历史实验思路、9 代基线演进路径、反过拟合审计与已证伪清单见：[RESEARCH_LOG.md](RESEARCH_LOG.md)。
+
 ## 当前正式基线与核心指标
 
 - 策略标识：`threshold_hysteresis_macd_volcap22_policybond`（`M1: 单引擎 D-MACD(x0.5)->金叉再配置(m>2%)`）
