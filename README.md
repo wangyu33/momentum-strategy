@@ -4,7 +4,7 @@
 
 | 项目目录 | 策略定位 | 核心标的池 | 调仓频率 | 正式核心指标（截至 `2026-12-17`） | 详细文档 |
 |---|---|---|---|---|---|
-| `momentum_backtest/` | **纯 ETF 跨资产动量轮动** (`C3: M1 精简版 8 层 11 只`) | 8 只轮动 ETF + 3 只 T+0 闲置停泊债基/货基 | 日频信号（滞回双池 + MACD 门控） | 年化 `29.64%` / MDD `-13.16%` / 日夏普 `1.796`（`CAGR/Vol 1.892`）/ 净值 `43.71` | [README](momentum_backtest/README.md) / [迭代研究日志](momentum_backtest/RESEARCH_LOG.md) |
+| `momentum_backtest/` | **纯 ETF 跨资产动量轮动** (`C3+B2+D6`: 8 层 11 只) | 8 只轮动 ETF + 3 只 T+0 闲置停泊债基/货基 | 日频信号（滞回双池 + MACD 零轴门控） | 年化 `29.96%` / MDD `-11.76%` / 日夏普 `1.806`（`CAGR/Vol 1.905`）/ 净值 `45.33` | [README](momentum_backtest/README.md) / [迭代研究日志](momentum_backtest/RESEARCH_LOG.md) |
 | `value_strategy/` | **A 股三合一超预期纯股票** (`SUR + SUE + 低换手 M20`) | 中证 800（剔北交所/科创，约 639 只） | 每月第 1 个交易日（T+1 收盘成交） | 年化 `25.32%` / MDD `-39.04%` / 夏普 `1.15` / 净值 `26.69` | [value_strategy/README.md](value_strategy/README.md) |
 
 ## 项目边界与目录结构

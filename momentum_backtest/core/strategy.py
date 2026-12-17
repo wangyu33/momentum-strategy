@@ -1,4 +1,4 @@
-"""纯 ETF 动量正式策略主链（8 层精简流水线：C3 = M1 去 15% 死区 + 去 512890）。"""
+"""纯 ETF 动量正式策略主链（8 层精简流水线：C3+B2+D6，11 只 ETF）。"""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from .config import (
     DEFAULT_ASSET_PERCENTILE_CAP_STATE_LOOKBACK,
     DEFAULT_ASSET_VOL_CAP_ENABLED,
     DEFAULT_ASSET_VOL_CAP_FLOOR,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_DEAD_BOOST,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
@@ -61,6 +62,7 @@ from .config import (
     DEFAULT_MACD_GATE_ENABLED,
     DEFAULT_MACD_SIGNAL_SPAN,
     DEFAULT_MACD_SLOW_SPAN,
+    DEFAULT_MACD_UNDERWATER_DEATH_CROSS_SCALE,
     DEFAULT_MA_TREND_CUT,
     DEFAULT_MA_TREND_WINDOW,
     DEFAULT_SAME_ASSET_REBALANCE_DEADBAND,
@@ -258,6 +260,7 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     macd_slow_span: int = DEFAULT_MACD_SLOW_SPAN,
     macd_signal_span: int = DEFAULT_MACD_SIGNAL_SPAN,
     macd_death_cross_scale: float = DEFAULT_MACD_DEATH_CROSS_SCALE,
+    macd_underwater_death_cross_scale: float = DEFAULT_MACD_UNDERWATER_DEATH_CROSS_SCALE,
     vol_window: int = DEFAULT_ASSET_VOL_CAP_WINDOW,
     vol_cap: float = DEFAULT_ASSET_VOL_CAP_TARGET,
     floor: float = DEFAULT_ASSET_VOL_CAP_FLOOR,
@@ -267,9 +270,10 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     redeploy_ma_window: int = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
     redeploy_rank: str = DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
     redeploy_require_macd: bool = DEFAULT_ASSET_VOL_CAP_REDEPLOY_REQUIRE_MACD,
+    redeploy_dead_boost: float = DEFAULT_ASSET_VOL_CAP_REDEPLOY_DEAD_BOOST,
     excluded_redeploy_codes: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series, pd.Series]:
-    """第 6 层：日线 MACD(12,26,9) 死叉减半 + 单标的 22% 尾波反波缩放，释放仓位转投金叉低波上涨标的。"""
+    """第 6 层：日线 MACD 零轴分级门控（水上死叉减半/水下死叉清零）+ 22% 尾波上限 + 金叉低波 75% 接棒再配置。"""
     base = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
     macd_gate_triggered = pd.Series(False, index=base.index, dtype=bool, name="macd_gate_triggered")
     vol_cap_triggered = pd.Series(False, index=base.index, dtype=bool, name="vol_cap_triggered")
@@ -282,8 +286,17 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     dea = dif.ewm(span=macd_signal_span, adjust=False).mean()
     macd_bull = dif > dea
 
-    if macd_gate_enabled and macd_death_cross_scale < 1.0:
-        after_macd = base.where(macd_bull, base * float(macd_death_cross_scale)).copy()
+    if macd_gate_enabled and (macd_death_cross_scale < 1.0 or macd_underwater_death_cross_scale < 1.0):
+        macd_scale = pd.DataFrame(
+            np.where(
+                macd_bull,
+                1.0,
+                np.where(dif > 0.0, float(macd_death_cross_scale), float(macd_underwater_death_cross_scale)),
+            ),
+            index=base.index,
+            columns=base.columns,
+        )
+        after_macd = (base * macd_scale).copy()
         freed_macd = (base - after_macd).clip(lower=0.0).sum(axis=1)
         macd_gate_triggered.loc[freed_macd > 1e-6] = True
     else:
@@ -324,6 +337,14 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
                 for dt_idx, best_code in masked.loc[has_cand].idxmax(axis=1).items():
                     add_w = float(total_freed.loc[dt_idx])
                     if add_w > 1e-6 and pd.notna(best_code):
+                        if redeploy_dead_boost > 0 and float(freed_macd.loc[dt_idx]) > 1e-6:
+                            cur_row = adjusted.loc[dt_idx]
+                            prim = cur_row.idxmax()
+                            prim_w = float(cur_row[prim])
+                            if prim_w > 1e-12 and str(prim) != str(best_code):
+                                extra = min(prim_w, float(redeploy_dead_boost) * prim_w)
+                                adjusted.loc[dt_idx, prim] -= extra
+                                add_w += extra
                         adjusted.loc[dt_idx, str(best_code)] += add_w
                         redeploy_code.loc[dt_idx] = str(best_code)
 
@@ -469,7 +490,7 @@ def run_default_strategy(
     slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
     market_proxy: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """运行当前正式基线（threshold_hysteresis_macd_volcap22_policybond_c3，8 层顺序串联，11 只 ETF）。"""
+    """运行当前正式基线（threshold_hysteresis_macd_zero_boost_volcap22_policybond_c3，C3+B2+D6，8 层 11 只 ETF）。"""
     del market_proxy  # 保留参数签名以兼容监控与外部调用
 
     # 第 1-2 层：25 日斜率惩罚质量分 + 滞回双池（进 5% / 出 2%）
@@ -531,6 +552,7 @@ def run_default_strategy(
                 macd_slow_span=DEFAULT_MACD_SLOW_SPAN,
                 macd_signal_span=DEFAULT_MACD_SIGNAL_SPAN,
                 macd_death_cross_scale=DEFAULT_MACD_DEATH_CROSS_SCALE,
+                macd_underwater_death_cross_scale=DEFAULT_MACD_UNDERWATER_DEATH_CROSS_SCALE,
                 vol_window=DEFAULT_ASSET_VOL_CAP_WINDOW,
                 vol_cap=DEFAULT_ASSET_VOL_CAP_TARGET,
                 floor=DEFAULT_ASSET_VOL_CAP_FLOOR,
@@ -540,6 +562,7 @@ def run_default_strategy(
                 redeploy_ma_window=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
                 redeploy_rank=DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
                 redeploy_require_macd=DEFAULT_ASSET_VOL_CAP_REDEPLOY_REQUIRE_MACD,
+                redeploy_dead_boost=DEFAULT_ASSET_VOL_CAP_REDEPLOY_DEAD_BOOST,
             )
         )
 
