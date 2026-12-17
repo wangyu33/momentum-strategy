@@ -509,44 +509,128 @@ def build_recent_window_frame(frame: pd.DataFrame, *, months: int = 3) -> pd.Dat
     return recent if not recent.empty else frame.copy()
 
 
-def save_recent_core_charts(
+def build_year_to_date_window_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return frame.copy()
+    latest_date = pd.Timestamp(frame.index.max()).normalize()
+    year_start = pd.Timestamp(year=latest_date.year, month=1, day=1)
+    ytd = frame.loc[frame.index >= year_start].copy()
+    return ytd if not ytd.empty else frame.copy()
+
+
+def _render_nav_with_exposure_panel_set(
+    frame: pd.DataFrame,
     selected: pd.DataFrame,
-    result: pd.DataFrame,
-    trades: pd.DataFrame,
-    prices: pd.DataFrame,
     *,
-    lookback: int,
-    strategy_name: str,
-    months: int = 6,
+    ax_nav,
+    ax_exp,
+    title: str,
+    date_label: str,
 ) -> None:
-    recent_result = build_recent_window_frame(result, months=months)
-    if recent_result.empty:
-        return
+    color_map, label_map = build_holding_style_maps(selected)
+    working = frame.copy()
+    exposure_series = pd.to_numeric(working.get("exposure", 0.0), errors="coerce").fillna(0.0)
+    holding_series = working.get("holding", pd.Series(index=working.index, dtype="object")).map(normalize_code)
+    holding_state = holding_series.where(exposure_series.abs() > 1e-12, "CASH").fillna("CASH")
 
-    recent_start = pd.Timestamp(recent_result.index.min()).date().isoformat()
-    recent_end = pd.Timestamp(recent_result.index.max()).date().isoformat()
-    recent_trades = trades.copy()
-    if not recent_trades.empty and "date" in recent_trades.columns:
-        trade_dates = pd.to_datetime(recent_trades["date"], errors="coerce")
-        recent_trades = recent_trades.loc[trade_dates >= recent_result.index.min()].copy()
+    states = holding_state.tolist()
+    shown_codes: set[str] = set()
+    segment_start = 0
+    for idx in range(1, len(working) + 1):
+        is_break = idx == len(working) or states[idx] != states[segment_start]
+        if not is_break:
+            continue
+        code = states[segment_start]
+        start_idx = max(segment_start - 1, 0)
+        segment = working.iloc[start_idx:idx]
+        ax_nav.plot(
+            segment.index,
+            segment["nav"],
+            color=color_map.get(code, "#4a5568"),
+            linewidth=2.3,
+            solid_capstyle="round",
+        )
+        shown_codes.add(code)
+        segment_start = idx
+    ax_nav.set_title(title, loc="left", fontsize=15, fontweight="bold")
+    ax_nav.set_ylabel("Net Value")
 
-    buy_trades = recent_trades[recent_trades["action"] == "BUY"] if not recent_trades.empty else pd.DataFrame()
-    sell_trades = recent_trades[recent_trades["action"] == "SELL"] if not recent_trades.empty else pd.DataFrame()
+    weight_cols = [col for col in working.columns if col.startswith("weight_")]
+    exposure_frame = pd.DataFrame(index=working.index)
+    for col in weight_cols:
+        code = col.removeprefix("weight_")
+        exposure_frame[code] = pd.to_numeric(working[col], errors="coerce").fillna(0.0)
+    if exposure_frame.empty:
+        exposure_frame["CASH"] = exposure_series.where(exposure_series <= 1e-12, 0.0)
+    else:
+        exposure_frame = exposure_frame.reindex(columns=[str(code) for code in selected["code"]], fill_value=0.0)
+        cash_series = (1.0 - exposure_frame.sum(axis=1)).clip(lower=0.0)
+        exposure_frame["CASH"] = cash_series
+    nonzero_cols = [col for col in exposure_frame.columns if float(exposure_frame[col].abs().sum()) > 1e-10]
+    if not nonzero_cols:
+        nonzero_cols = ["CASH"]
+        exposure_frame = pd.DataFrame({"CASH": pd.Series(1.0, index=working.index)})
+    for code in nonzero_cols:
+        ax_exp.step(
+            working.index,
+            exposure_frame[code] * 100.0,
+            where="post",
+            color=color_map.get(code, "#4a5568"),
+            linewidth=1.8,
+            label=label_map.get(code, code),
+        )
+    ax_exp.set_ylabel("仓位%")
+    ax_exp.set_xlabel(date_label)
+    ax_exp.set_ylim(0, 105)
+    ax_exp.axhline(0.0, color="#4a5568", linewidth=1.0)
+    legend_handles = [
+        Line2D([0], [0], color=color_map.get(code, "#4a5568"), lw=2.2, label=label_map.get(code, code))
+        for code in nonzero_cols
+    ]
+    ax_nav.legend(handles=legend_handles, ncol=min(4, len(nonzero_cols)), fontsize=8, loc="upper left")
 
-    plot_nav_with_exposure_panels(
-        recent_result,
-        selected,
-        title=(
-        f"Recent {months}M NAV With Trades ({strategy_name}, lookback={lookback})",
-        ),
-        date_label=f"Date ({recent_start} -> {recent_end})",
-        output_path=CORE_OUTPUT_DIR / f"recent_{months}m_nav_with_trades.png",
+
+def plot_nav_with_exposure_dual_window_panels(
+    recent_frame: pd.DataFrame,
+    ytd_frame: pd.DataFrame,
+    selected: pd.DataFrame,
+    *,
+    title_prefix: str,
+    recent_date_label: str,
+    ytd_date_label: str,
+    output_path: Path,
+) -> None:
+    fig, axes = plt.subplots(
+        4,
+        1,
+        figsize=(14, 14),
+        gridspec_kw={"height_ratios": [3.2, 1.0, 3.2, 1.0]},
     )
+    _render_nav_with_exposure_panel_set(
+        recent_frame,
+        selected,
+        ax_nav=axes[0],
+        ax_exp=axes[1],
+        title=f"{title_prefix} | Recent 6M",
+        date_label=recent_date_label,
+    )
+    _render_nav_with_exposure_panel_set(
+        ytd_frame,
+        selected,
+        ax_nav=axes[2],
+        ax_exp=axes[3],
+        title=f"{title_prefix} | YTD",
+        date_label=ytd_date_label,
+    )
+    fig.tight_layout()
+    save_figure_atomic(fig, output_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
 
-    drawdown = recent_result["nav"] / recent_result["nav"].cummax() - 1
+
+def _render_drawdown_panel(frame: pd.DataFrame, *, ax, title: str, date_label: str) -> None:
+    drawdown = frame["nav"] / frame["nav"].cummax() - 1
     max_dd_date = drawdown.idxmin()
     max_dd_value = float(drawdown.loc[max_dd_date])
-    fig, ax = plt.subplots(figsize=(14, 6))
     ax.plot(drawdown.index, drawdown, color="#d64545", linewidth=1.8)
     ax.fill_between(drawdown.index, drawdown.values, 0, color="#f3b0b0", alpha=0.6)
     ax.scatter([max_dd_date], [max_dd_value], color="#9b2c2c", s=70, zorder=3)
@@ -561,14 +645,20 @@ def save_recent_core_charts(
         va="top",
     )
     ax.axhline(0.0, color="#4a5568", linewidth=1.0)
-    ax.set_title(f"Recent {months}M Drawdown vs Running Peak", loc="left", fontsize=16, fontweight="bold")
-    ax.set_xlabel(f"Date ({recent_start} -> {recent_end})")
+    ax.set_title(title, loc="left", fontsize=15, fontweight="bold")
+    ax.set_xlabel(date_label)
     ax.set_ylabel("Drawdown")
     ax.yaxis.set_major_formatter(lambda x, pos: f"{x:.0%}")
-    fig.tight_layout()
-    save_figure_atomic(fig, CORE_OUTPUT_DIR / f"recent_{months}m_max_drawdown.png", dpi=180, bbox_inches="tight")
-    plt.close(fig)
 
+
+def _render_strategy_compare_panel(
+    frame: pd.DataFrame,
+    prices: pd.DataFrame,
+    *,
+    ax,
+    title: str,
+    date_label: str,
+) -> None:
     compare_codes = ["510300", "159941"]
     compare_labels = {
         "510300": "HS300 Benchmark",
@@ -578,9 +668,8 @@ def save_recent_core_charts(
         "510300": "#d64545",
         "159941": "#805ad5",
     }
-    recent_prices = prices.reindex(recent_result.index)
-    fig, ax = plt.subplots(figsize=(14, 7))
-    ax.plot(recent_result.index, recent_result["nav"] / recent_result["nav"].iloc[0], color="#2b6cb0", linewidth=2.2, label="Strategy NAV")
+    recent_prices = prices.reindex(frame.index)
+    ax.plot(frame.index, frame["nav"] / frame["nav"].iloc[0], color="#2b6cb0", linewidth=2.2, label="Strategy NAV")
     for code in compare_codes:
         if code not in recent_prices.columns:
             continue
@@ -589,15 +678,83 @@ def save_recent_core_charts(
             continue
         normalized = series / float(series.iloc[0])
         ax.plot(normalized.index, normalized.values, color=compare_colors[code], linewidth=2.0, label=compare_labels[code])
-    ax.set_title(
-        f"Recent {months}M Strategy vs HS300 vs Nasdaq",
-        loc="left",
-        fontsize=16,
-        fontweight="bold",
-    )
-    ax.set_xlabel(f"Date ({recent_start} -> {recent_end})")
+    ax.set_title(title, loc="left", fontsize=15, fontweight="bold")
+    ax.set_xlabel(date_label)
     ax.set_ylabel("Normalized NAV")
     ax.legend()
+
+
+def save_recent_core_charts(
+    selected: pd.DataFrame,
+    result: pd.DataFrame,
+    trades: pd.DataFrame,
+    prices: pd.DataFrame,
+    *,
+    lookback: int,
+    strategy_name: str,
+    months: int = 6,
+) -> None:
+    recent_result = build_recent_window_frame(result, months=months)
+    if recent_result.empty:
+        return
+    ytd_result = build_year_to_date_window_frame(result)
+    if ytd_result.empty:
+        ytd_result = result.copy()
+
+    recent_start = pd.Timestamp(recent_result.index.min()).date().isoformat()
+    recent_end = pd.Timestamp(recent_result.index.max()).date().isoformat()
+    ytd_start = pd.Timestamp(ytd_result.index.min()).date().isoformat()
+    ytd_end = pd.Timestamp(ytd_result.index.max()).date().isoformat()
+    recent_trades = trades.copy()
+    if not recent_trades.empty and "date" in recent_trades.columns:
+        trade_dates = pd.to_datetime(recent_trades["date"], errors="coerce")
+        recent_trades = recent_trades.loc[trade_dates >= recent_result.index.min()].copy()
+
+    buy_trades = recent_trades[recent_trades["action"] == "BUY"] if not recent_trades.empty else pd.DataFrame()
+    sell_trades = recent_trades[recent_trades["action"] == "SELL"] if not recent_trades.empty else pd.DataFrame()
+
+    plot_nav_with_exposure_dual_window_panels(
+        recent_result,
+        ytd_result,
+        selected,
+        title_prefix=f"ETF Strategy NAV With Trades ({strategy_name}, lookback={lookback})",
+        recent_date_label=f"Date ({recent_start} -> {recent_end})",
+        ytd_date_label=f"Date ({ytd_start} -> {ytd_end})",
+        output_path=CORE_OUTPUT_DIR / f"recent_{months}m_nav_with_trades.png",
+    )
+
+    fig, axes = plt.subplots(2, 1, figsize=(14, 10))
+    _render_drawdown_panel(
+        recent_result,
+        ax=axes[0],
+        title=f"Recent {months}M Drawdown vs Running Peak",
+        date_label=f"Date ({recent_start} -> {recent_end})",
+    )
+    _render_drawdown_panel(
+        ytd_result,
+        ax=axes[1],
+        title="YTD Drawdown vs Running Peak",
+        date_label=f"Date ({ytd_start} -> {ytd_end})",
+    )
+    fig.tight_layout()
+    save_figure_atomic(fig, CORE_OUTPUT_DIR / f"recent_{months}m_max_drawdown.png", dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+    fig, axes = plt.subplots(2, 1, figsize=(14, 11))
+    _render_strategy_compare_panel(
+        recent_result,
+        prices,
+        ax=axes[0],
+        title=f"Recent {months}M Strategy vs HS300 vs Nasdaq",
+        date_label=f"Date ({recent_start} -> {recent_end})",
+    )
+    _render_strategy_compare_panel(
+        ytd_result,
+        prices,
+        ax=axes[1],
+        title="YTD Strategy vs HS300 vs Nasdaq",
+        date_label=f"Date ({ytd_start} -> {ytd_end})",
+    )
     fig.tight_layout()
     save_figure_atomic(fig, CORE_OUTPUT_DIR / f"recent_{months}m_strategy_vs_hs300_nasdaq.png", dpi=180, bbox_inches="tight")
     plt.close(fig)
