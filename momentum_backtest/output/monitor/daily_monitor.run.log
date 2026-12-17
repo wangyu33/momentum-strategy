@@ -2502,3 +2502,25 @@
 [2026-12-17 19:53:04] [daily_monitor] webhook sent message 2/2
 [2026-12-17 19:53:04] [daily_monitor] delivery summary: messages=2, direct_failures=0, webhook_failures=0
 [2026-12-17 19:53:04] [daily_monitor] state saved to /Users/bytedance/wy_test/momentum-strategy/momentum_backtest/output/monitor/daily_monitor_state.json
+[2026-12-17 20:25:18] [daily_monitor] start strategy=default, force=True, preview_send=False, debug=False, disable_direct_feishu=True
+[2026-12-17 20:25:19] [daily_monitor] state_file=/Users/bytedance/wy_test/momentum-strategy/momentum_backtest/output/monitor/daily_monitor_state.json
+[2026-12-17 20:25:51] [daily_monitor] realtime ETF prices fetched (attempt 1/4, 1752 codes)
+[2026-12-17 20:26:01] [daily_monitor] snapshot ready: trade_date=2026-12-17, session=收盘后, holding=511520, desired=511520, exposure=1.0, slot=1450
+[2026-12-17 20:26:01] [daily_monitor] force mode enabled: state cache will be ignored
+[2026-12-17 20:26:01] [daily_monitor] delivery start message 1/2 pending=webhook
+[2026-12-17 20:26:02] [daily_monitor] webhook sent message 1/2
+[2026-12-17 20:26:03] [daily_monitor] delivery start message 2/2 pending=webhook
+[2026-12-17 20:26:04] [daily_monitor] webhook sent message 2/2
+[2026-12-17 20:26:04] [daily_monitor] delivery summary: messages=2, direct_failures=0, webhook_failures=0
+[2026-12-17 20:26:04] [daily_monitor] state saved to /Users/bytedance/wy_test/momentum-strategy/momentum_backtest/output/monitor/daily_monitor_state.json
+[2026-12-17 21:09:33] [daily_monitor] start strategy=default, force=True, preview_send=False, debug=False, disable_direct_feishu=True
+[2026-12-17 21:09:34] [daily_monitor] state_file=/Users/bytedance/wy_test/momentum-strategy/momentum_backtest/output/monitor/daily_monitor_state.json
+[2026-12-17 21:09:57] [daily_monitor] realtime ETF prices fetched (attempt 1/4, 1752 codes)
+[2026-12-17 21:10:07] [daily_monitor] snapshot ready: trade_date=2026-12-17, session=收盘后, holding=511520, desired=511520, exposure=1.0, slot=1450
+[2026-12-17 21:10:07] [daily_monitor] force mode enabled: state cache will be ignored
+[2026-12-17 21:10:07] [daily_monitor] delivery start message 1/2 pending=webhook
+[2026-12-17 21:10:08] [daily_monitor] webhook sent message 1/2
+[2026-12-17 21:10:10] [daily_monitor] delivery start message 2/2 pending=webhook
+[2026-12-17 21:10:11] [daily_monitor] webhook sent message 2/2
+[2026-12-17 21:10:11] [daily_monitor] delivery summary: messages=2, direct_failures=0, webhook_failures=0
+[2026-12-17 21:10:11] [daily_monitor] state saved to /Users/bytedance/wy_test/momentum-strategy/momentum_backtest/output/monitor/daily_monitor_state.json
