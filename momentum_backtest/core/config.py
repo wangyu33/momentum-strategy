@@ -23,7 +23,7 @@ DEFAULT_HISTORY_START = pd.Timestamp("2012-01-01")
 DEFAULT_FEE_RATE = 0.0003
 DEFAULT_SLIPPAGE_RATE = 0.0002
 DEFAULT_CASH_THRESHOLD = None
-DEFAULT_STRATEGY_NAME = "threshold_hysteresis_boll0_bulldip"
+DEFAULT_STRATEGY_NAME = "threshold_hysteresis_volcap22_credit"
 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD = 0.05
 # 风险池退出滞回阈值：新进风险池仍需 > 5%，已持风险资产时跌破 2% 才退回防守池。
 # 设成与 DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD 相同即关闭滞回带。
@@ -45,10 +45,10 @@ DEFAULT_ASSET_PERCENTILE_CAP_STATE_LOOKBACK = 756
 DEFAULT_ASSET_PERCENTILE_CAP_MIN_PERIODS = 120
 DEFAULT_ASSET_PERCENTILE_CAP_START = 0.90
 DEFAULT_ASSET_PERCENTILE_CAP_MID = 0.95
-DEFAULT_ASSET_PERCENTILE_CAP_MID_CAP = 0.30
+DEFAULT_ASSET_PERCENTILE_CAP_MID_CAP = 0.00
 DEFAULT_ASSET_PERCENTILE_CAP_HIGH = 0.97
-DEFAULT_ASSET_PERCENTILE_CAP_HIGH_CAP = 0.20
-DEFAULT_ASSET_PERCENTILE_CAP_EXTREME_CAP = 0.20
+DEFAULT_ASSET_PERCENTILE_CAP_HIGH_CAP = 0.00
+DEFAULT_ASSET_PERCENTILE_CAP_EXTREME_CAP = 0.00
 DEFAULT_SIGNAL_QUALITY_METHOD = "slope"
 DEFAULT_SIGNAL_SLOPE_PENALTY = 0.85
 DEFAULT_SIGNAL_LEADER_MARGIN = 0.0
@@ -93,6 +93,21 @@ DEFAULT_BULL_DIP_EXIT_MA_WINDOW = 5
 DEFAULT_BULL_DIP_MAX_HOLD_DAYS = 6
 DEFAULT_BULL_DIP_TREND_MA_WINDOW = 250
 DEFAULT_RISK_POOL_INCLUDE_TREASURY = True
+# 单标的尾波上限 + 冷静趋势再配置（Moreira-Muir Volatility-Managed Barbell）：
+# 主标的近 20 日年化波动率超过 22% 时按 target/vol20 压仓（下限 30%），释放仓位转投站上年线且动量 > 5%、波动率 < 22% 的最强低波标的。
+DEFAULT_ASSET_VOL_CAP_ENABLED = True
+DEFAULT_ASSET_VOL_CAP_WINDOW = 20
+DEFAULT_ASSET_VOL_CAP_TARGET = 0.22
+DEFAULT_ASSET_VOL_CAP_FLOOR = 0.30
+DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED = True
+DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT = 0.05
+DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW = 250
+# 闲置现金真实 T+0 场内债基/货基停泊：剩余闲置现金 > 15% 时停泊城投债 ETF（上市前由银华日利兜底），场内免佣按单边 1bp 计。
+DEFAULT_IDLE_CASH_PARK_ENABLED = True
+DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT = 0.15
+DEFAULT_IDLE_CASH_PRIMARY_CODE = "511220"
+DEFAULT_IDLE_CASH_FALLBACK_CODE = "511880"
+DEFAULT_IDLE_CASH_ETF_COST_RATE = 0.0001
 
 FIXED_ETF_POOL = [
     {"theme": "沪深300", "code": "510300", "name": "沪深300ETF华泰柏瑞", "sina_symbol": "sh510300"},
@@ -114,6 +129,13 @@ STRESS_BOND_ETF = {
     "sina_symbol": "sh511260",
 }
 
+IDLE_CASH_PARK_ETFS = [
+    {"theme": "城投债ETF", "code": "511220", "name": "城投债ETF", "sina_symbol": "sh511220"},
+    {"theme": "银华日利", "code": "511880", "name": "银华日利", "sina_symbol": "sh511880"},
+]
+IDLE_CASH_PARK_CODES = [item["code"] for item in IDLE_CASH_PARK_ETFS]
+NON_REDEPLOY_BOND_CODES = [DEFAULT_STRESS_BOND_CODE, *IDLE_CASH_PARK_CODES]
+
 # 注意：513650（标普500ETF）与 511580（政金ETF）位于 DEFAULT_BASELINE_DROP_CODES，
 # 数据层不会加载它们，因此不要写进下面两个分组（写进去也不会生效，只会误导调参）。
 RISK_CODES = ["510300", "159949", "159954", "159941", "513880"]
@@ -128,4 +150,5 @@ def load_default_strategy_pool() -> pd.DataFrame:
 
 def load_default_strategy_backtest_pool() -> pd.DataFrame:
     base_pool = load_default_strategy_pool()
-    return pd.concat([base_pool, pd.DataFrame([STRESS_BOND_ETF])], ignore_index=True)
+    extra_rows = [STRESS_BOND_ETF, *IDLE_CASH_PARK_ETFS]
+    return pd.concat([base_pool, pd.DataFrame(extra_rows)], ignore_index=True)

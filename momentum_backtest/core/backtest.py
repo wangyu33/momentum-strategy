@@ -133,6 +133,7 @@ def recompute_return_chain(
     *,
     fee_rate: float,
     slippage_rate: float,
+    per_asset_cost_rates: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     refreshed = result.copy()
     weight_cols = [col for col in refreshed.columns if col.startswith("weight_")]
@@ -148,8 +149,16 @@ def recompute_return_chain(
     returns = prices.reindex(index=refreshed.index, columns=confirmed_weights.columns).pct_change(fill_method=None).fillna(0.0)
 
     gross_ret = (return_weights * returns).sum(axis=1)
-    turnover = (confirmed_weights - confirmed_weights.shift(1).fillna(0.0)).abs().sum(axis=1).rename("turnover")
-    trade_cost_rate = (turnover * (fee_rate + slippage_rate)).rename("trade_cost_rate")
+    delta_weights = (confirmed_weights - confirmed_weights.shift(1).fillna(0.0)).abs()
+    turnover = delta_weights.sum(axis=1).rename("turnover")
+    default_cost = fee_rate + slippage_rate
+    if per_asset_cost_rates and default_cost > 0:
+        cost_vec = pd.Series(
+            {code: float(per_asset_cost_rates.get(code, default_cost)) for code in confirmed_weights.columns}
+        )
+        trade_cost_rate = (delta_weights * cost_vec).sum(axis=1).rename("trade_cost_rate")
+    else:
+        trade_cost_rate = (turnover * default_cost).rename("trade_cost_rate")
     strategy_ret = ((1 + gross_ret) * (1 - trade_cost_rate) - 1).rename("strategy_return")
     nav = (1 + strategy_ret.fillna(0.0)).cumprod().rename("nav")
     if not nav.empty:
@@ -188,14 +197,23 @@ def run_target_weights_strategy(
     signal_momentum: pd.Series,
     fee_rate: float,
     slippage_rate: float,
+    per_asset_cost_rates: dict[str, float] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     returns = prices.pct_change(fill_method=None).fillna(0.0)
     target_weights = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0)
     weights = target_weights.shift(1).fillna(0.0)
     prev_weights = weights.shift(1).fillna(0.0)
     gross_ret = (weights * returns).sum(axis=1)
-    turnover = (weights - prev_weights).abs().sum(axis=1)
-    trade_cost_rate = turnover * (fee_rate + slippage_rate)
+    delta_weights = (weights - prev_weights).abs()
+    turnover = delta_weights.sum(axis=1)
+    default_cost = fee_rate + slippage_rate
+    if per_asset_cost_rates and default_cost > 0:
+        cost_vec = pd.Series(
+            {code: float(per_asset_cost_rates.get(code, default_cost)) for code in weights.columns}
+        )
+        trade_cost_rate = (delta_weights * cost_vec).sum(axis=1)
+    else:
+        trade_cost_rate = turnover * default_cost
     strategy_ret = (1 + gross_ret) * (1 - trade_cost_rate) - 1
     nav = (1 + strategy_ret.fillna(0.0)).cumprod()
     if not nav.empty:

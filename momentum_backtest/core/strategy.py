@@ -27,6 +27,13 @@ from .config import (
     DEFAULT_ASSET_PERCENTILE_CAP_MIN_PERIODS,
     DEFAULT_ASSET_PERCENTILE_CAP_START,
     DEFAULT_ASSET_PERCENTILE_CAP_STATE_LOOKBACK,
+    DEFAULT_ASSET_VOL_CAP_ENABLED,
+    DEFAULT_ASSET_VOL_CAP_FLOOR,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
+    DEFAULT_ASSET_VOL_CAP_TARGET,
+    DEFAULT_ASSET_VOL_CAP_WINDOW,
     DEFAULT_BASELINE_DROP_CODES,
     DEFAULT_BOLL_EXTREME_HOT_BANDWIDTH_PCT,
     DEFAULT_BOLL_EXTREME_HOT_CAP,
@@ -45,6 +52,11 @@ from .config import (
     DEFAULT_CLOSE_TOP2_RISK_CAP,
     DEFAULT_DUAL_CASH_EXIT_THRESHOLD,
     DEFAULT_FEE_RATE,
+    DEFAULT_IDLE_CASH_ETF_COST_RATE,
+    DEFAULT_IDLE_CASH_FALLBACK_CODE,
+    DEFAULT_IDLE_CASH_PARK_ENABLED,
+    DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
+    DEFAULT_IDLE_CASH_PRIMARY_CODE,
     DEFAULT_LOOKBACK,
     DEFAULT_MA_TREND_CUT,
     DEFAULT_MA_TREND_WINDOW,
@@ -81,6 +93,8 @@ from .config import (
     DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT,
     DEFAULT_YEARS,
     DEFENSIVE_CODES,
+    IDLE_CASH_PARK_CODES,
+    NON_REDEPLOY_BOND_CODES,
     RISK_CODES,
 )
 from .io import normalize_code
@@ -559,6 +573,99 @@ def apply_idle_cash_bull_dip_to_target_weights(
             dip_code.loc[active_mask] = code
 
     return adjusted, triggered, dip_code
+
+
+def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
+    prices: pd.DataFrame,
+    target_weights: pd.DataFrame,
+    *,
+    vol_window: int = DEFAULT_ASSET_VOL_CAP_WINDOW,
+    vol_cap: float = DEFAULT_ASSET_VOL_CAP_TARGET,
+    floor: float = DEFAULT_ASSET_VOL_CAP_FLOOR,
+    redeploy_enabled: bool = DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED,
+    redeploy_mom_lookback: int = DEFAULT_LOOKBACK,
+    redeploy_mom_cut: float = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
+    redeploy_ma_window: int = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
+    excluded_redeploy_codes: list[str] | None = None,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series]:
+    """单标的尾波上限 + 冷静趋势再配置：高波标的按 vol_cap/vol 缩放，释放仓位转投站上年线且低波上涨的最强标的。"""
+    base = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
+    vol_cap_triggered = pd.Series(False, index=base.index, dtype=bool, name="vol_cap_triggered")
+    vol_cap_scale = pd.Series(1.0, index=base.index, dtype="float64", name="vol_cap_scale")
+    redeploy_code = pd.Series(pd.NA, index=base.index, dtype="object", name="calm_redeploy_code")
+    if base.empty or vol_cap <= 0 or vol_window <= 1:
+        return base, vol_cap_triggered, vol_cap_scale, redeploy_code
+
+    returns = prices.pct_change(fill_method=None)
+    vol = returns.rolling(vol_window).std(ddof=0) * math.sqrt(252.0)
+    scale = (float(vol_cap) / vol.replace(0.0, np.nan)).clip(lower=float(floor), upper=1.0).fillna(1.0)
+    adjusted = (base * scale).copy()
+    diff = (base - adjusted).clip(lower=0.0)
+    freed = diff.sum(axis=1)
+    capped_mask = freed > 1e-6
+    vol_cap_triggered.loc[capped_mask] = True
+    base_sum = base.sum(axis=1)
+    adj_sum = adjusted.sum(axis=1)
+    valid_ratio = capped_mask & (base_sum > 1e-12)
+    vol_cap_scale.loc[valid_ratio] = (adj_sum.loc[valid_ratio] / base_sum.loc[valid_ratio]).clip(lower=0.0, upper=1.0)
+
+    if redeploy_enabled:
+        excluded = set(NON_REDEPLOY_BOND_CODES if excluded_redeploy_codes is None else excluded_redeploy_codes)
+        redep_cols = [str(code) for code in adjusted.columns if str(code) not in excluded]
+        if redep_cols:
+            mom = prices[redep_cols] / prices[redep_cols].shift(redeploy_mom_lookback) - 1.0
+            ma = prices[redep_cols].rolling(redeploy_ma_window).mean()
+            elig = (
+                (adjusted[redep_cols] <= 0.01)
+                & (mom > float(redeploy_mom_cut))
+                & (prices[redep_cols] > ma)
+                & (vol[redep_cols] < float(vol_cap))
+            )
+            masked = mom.where(elig)
+            has_cand = masked.notna().any(axis=1) & capped_mask
+            if has_cand.any():
+                best_codes = masked.loc[has_cand].idxmax(axis=1)
+                for dt_idx, best_code in best_codes.items():
+                    add_w = float(freed.loc[dt_idx])
+                    if add_w > 1e-6 and pd.notna(best_code):
+                        adjusted.loc[dt_idx, str(best_code)] = float(adjusted.loc[dt_idx, str(best_code)]) + add_w
+                        redeploy_code.loc[dt_idx] = str(best_code)
+
+    return adjusted, vol_cap_triggered, vol_cap_scale, redeploy_code
+
+
+def apply_idle_cash_park_to_target_weights(
+    prices: pd.DataFrame,
+    target_weights: pd.DataFrame,
+    *,
+    primary_code: str = DEFAULT_IDLE_CASH_PRIMARY_CODE,
+    fallback_code: str = DEFAULT_IDLE_CASH_FALLBACK_CODE,
+    min_idle_weight: float = DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    """闲置现金停泊：剩余闲置现金大于 min_idle_weight 时自动停泊 T+0 场内债基/货基（主选 511220，兜底 511880）。"""
+    adjusted = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
+    park_triggered = pd.Series(False, index=adjusted.index, dtype=bool, name="idle_park_triggered")
+    park_code = pd.Series(pd.NA, index=adjusted.index, dtype="object", name="idle_park_code")
+    if adjusted.empty:
+        return adjusted, park_triggered, park_code
+
+    idle = (1.0 - adjusted.sum(axis=1)).clip(lower=0.0)
+    eligible = idle > float(min_idle_weight)
+    primary_ok = eligible & (primary_code in prices.columns) & (
+        prices[primary_code].notna() if primary_code in prices.columns else False
+    )
+    fallback_ok = eligible & (~primary_ok) & (fallback_code in prices.columns) & (
+        prices[fallback_code].notna() if fallback_code in prices.columns else False
+    )
+    if primary_code in adjusted.columns and primary_ok.any():
+        adjusted.loc[primary_ok, primary_code] = adjusted.loc[primary_ok, primary_code] + idle.loc[primary_ok]
+        park_triggered.loc[primary_ok] = True
+        park_code.loc[primary_ok] = primary_code
+    if fallback_code in adjusted.columns and fallback_ok.any():
+        adjusted.loc[fallback_ok, fallback_code] = adjusted.loc[fallback_ok, fallback_code] + idle.loc[fallback_ok]
+        park_triggered.loc[fallback_ok] = True
+        park_code.loc[fallback_ok] = fallback_code
+    return adjusted, park_triggered, park_code
 
 
 def build_absolute_momentum_threshold_series(
@@ -1686,6 +1793,23 @@ def run_default_strategy(
             window=DEFAULT_MA_TREND_WINDOW,
             cut=DEFAULT_MA_TREND_CUT,
         )
+    vol_cap_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="vol_cap_triggered")
+    vol_cap_scale = pd.Series(1.0, index=target_weights.index, dtype="float64", name="vol_cap_scale")
+    calm_redeploy_code = pd.Series(pd.NA, index=target_weights.index, dtype="object", name="calm_redeploy_code")
+    if DEFAULT_ASSET_VOL_CAP_ENABLED and DEFAULT_ASSET_VOL_CAP_TARGET > 0:
+        target_weights, vol_cap_triggered, vol_cap_scale, calm_redeploy_code = (
+            apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
+                prices,
+                target_weights,
+                vol_window=DEFAULT_ASSET_VOL_CAP_WINDOW,
+                vol_cap=DEFAULT_ASSET_VOL_CAP_TARGET,
+                floor=DEFAULT_ASSET_VOL_CAP_FLOOR,
+                redeploy_enabled=DEFAULT_ASSET_VOL_CAP_REDEPLOY_ENABLED,
+                redeploy_mom_lookback=DEFAULT_LOOKBACK,
+                redeploy_mom_cut=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
+                redeploy_ma_window=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
+            )
+        )
     rebalance_deadband_blocked = pd.Series(False, index=target_weights.index, dtype=bool, name="rebalance_threshold_blocked")
     if DEFAULT_SAME_ASSET_REBALANCE_DEADBAND > 0:
         target_weights, rebalance_deadband_blocked = apply_same_asset_rebalance_deadband_to_target_weights(
@@ -1700,6 +1824,17 @@ def run_default_strategy(
             target_weights,
             max_weight=DEFAULT_BULL_DIP_MAX_WEIGHT,
         )
+    idle_park_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="idle_park_triggered")
+    idle_park_code = pd.Series(pd.NA, index=target_weights.index, dtype="object", name="idle_park_code")
+    if DEFAULT_IDLE_CASH_PARK_ENABLED:
+        target_weights, idle_park_triggered, idle_park_code = apply_idle_cash_park_to_target_weights(
+            prices,
+            target_weights,
+            primary_code=DEFAULT_IDLE_CASH_PRIMARY_CODE,
+            fallback_code=DEFAULT_IDLE_CASH_FALLBACK_CODE,
+            min_idle_weight=DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
+        )
+    per_asset_cost_rates = {code: DEFAULT_IDLE_CASH_ETF_COST_RATE for code in IDLE_CASH_PARK_CODES}
     result, _ = run_target_weights_strategy(
         prices,
         selected,
@@ -1707,6 +1842,7 @@ def run_default_strategy(
         base_result["current_momentum"],
         fee_rate,
         slippage_rate,
+        per_asset_cost_rates=per_asset_cost_rates,
     )
     return_weight_cols = [col for col in result.columns if col.startswith("weight_")]
     return_weights = result[return_weight_cols].copy()
@@ -1719,7 +1855,13 @@ def run_default_strategy(
         return_holding=result["holding"] if "holding" in result.columns else None,
         return_exposure=result["exposure"] if "exposure" in result.columns else None,
     )
-    result = recompute_return_chain(result, prices, fee_rate=fee_rate, slippage_rate=slippage_rate)
+    result = recompute_return_chain(
+        result,
+        prices,
+        fee_rate=fee_rate,
+        slippage_rate=slippage_rate,
+        per_asset_cost_rates=per_asset_cost_rates,
+    )
     trades = build_trades_from_weight_frame(target_weights, result["nav"], selected)
     signal_momentum = compute_signal_asset_momentum(prices, result["signal"], DEFAULT_LOOKBACK)
     result["current_momentum"] = signal_momentum
@@ -1747,5 +1889,10 @@ def run_default_strategy(
     result["rebalance_threshold_blocked"] = rebalance_deadband_blocked.reindex(result.index).fillna(False)
     result["bull_dip_triggered"] = bull_dip_triggered.reindex(result.index).fillna(False)
     result["bull_dip_code"] = bull_dip_code.reindex(result.index)
+    result["vol_cap_triggered"] = vol_cap_triggered.reindex(result.index).fillna(False)
+    result["vol_cap_scale"] = vol_cap_scale.reindex(result.index).fillna(1.0)
+    result["calm_redeploy_code"] = calm_redeploy_code.reindex(result.index)
+    result["idle_park_triggered"] = idle_park_triggered.reindex(result.index).fillna(False)
+    result["idle_park_code"] = idle_park_code.reindex(result.index)
     result = pd.concat([result, target_weights.add_prefix("target_weight_")], axis=1)
     return result, trades

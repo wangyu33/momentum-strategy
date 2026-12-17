@@ -53,6 +53,8 @@ def build_price_panel(
 
         years = max(pd.Timestamp(today).year - MONITOR_HISTORY_START.year + 1, 15)
         needs_refresh = prices.empty
+        if not prices.empty and not set(selected["code"].astype(str)).issubset(set(prices.columns.astype(str))):
+            needs_refresh = True
         if not prices.empty and prices.index.min() > MONITOR_HISTORY_START:
             needs_refresh = True
         if not prices.empty and prices.index.max().normalize() < today_ts.normalize():
