@@ -33,6 +33,7 @@ from .config import (
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
     DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
+    DEFAULT_ASSET_VOL_CAP_REDEPLOY_REQUIRE_MACD,
     DEFAULT_ASSET_VOL_CAP_TARGET,
     DEFAULT_ASSET_VOL_CAP_WINDOW,
     DEFAULT_BOLL_EXTREME_HOT_BANDWIDTH_PCT,
@@ -55,6 +56,11 @@ from .config import (
     DEFAULT_IDLE_CASH_PARK_ENABLED,
     DEFAULT_IDLE_CASH_PARK_MIN_WEIGHT,
     DEFAULT_LOOKBACK,
+    DEFAULT_MACD_DEATH_CROSS_SCALE,
+    DEFAULT_MACD_FAST_SPAN,
+    DEFAULT_MACD_GATE_ENABLED,
+    DEFAULT_MACD_SIGNAL_SPAN,
+    DEFAULT_MACD_SLOW_SPAN,
     DEFAULT_MA_TREND_CUT,
     DEFAULT_MA_TREND_WINDOW,
     DEFAULT_SAME_ASSET_REBALANCE_DEADBAND,
@@ -247,6 +253,11 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     prices: pd.DataFrame,
     target_weights: pd.DataFrame,
     *,
+    macd_gate_enabled: bool = DEFAULT_MACD_GATE_ENABLED,
+    macd_fast_span: int = DEFAULT_MACD_FAST_SPAN,
+    macd_slow_span: int = DEFAULT_MACD_SLOW_SPAN,
+    macd_signal_span: int = DEFAULT_MACD_SIGNAL_SPAN,
+    macd_death_cross_scale: float = DEFAULT_MACD_DEATH_CROSS_SCALE,
     vol_window: int = DEFAULT_ASSET_VOL_CAP_WINDOW,
     vol_cap: float = DEFAULT_ASSET_VOL_CAP_TARGET,
     floor: float = DEFAULT_ASSET_VOL_CAP_FLOOR,
@@ -255,27 +266,42 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
     redeploy_mom_cut: float = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
     redeploy_ma_window: int = DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
     redeploy_rank: str = DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
+    redeploy_require_macd: bool = DEFAULT_ASSET_VOL_CAP_REDEPLOY_REQUIRE_MACD,
     excluded_redeploy_codes: list[str] | None = None,
-) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series]:
-    """第 6 层：单标的 20 日年化波动率超过 22% 时反波缩放，释放仓位按夏普排序（mom25/vol20）转投低波上涨标的。"""
+) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series, pd.Series]:
+    """第 6 层：日线 MACD(12,26,9) 死叉减半 + 单标的 22% 尾波反波缩放，释放仓位转投金叉低波上涨标的。"""
     base = target_weights.reindex(index=prices.index, columns=prices.columns, fill_value=0.0).fillna(0.0).copy()
+    macd_gate_triggered = pd.Series(False, index=base.index, dtype=bool, name="macd_gate_triggered")
     vol_cap_triggered = pd.Series(False, index=base.index, dtype=bool, name="vol_cap_triggered")
     vol_cap_scale = pd.Series(1.0, index=base.index, dtype="float64", name="vol_cap_scale")
     redeploy_code = pd.Series(pd.NA, index=base.index, dtype="object", name="calm_redeploy_code")
     if base.empty or vol_cap <= 0 or vol_window <= 1:
-        return base, vol_cap_triggered, vol_cap_scale, redeploy_code
+        return base, macd_gate_triggered, vol_cap_triggered, vol_cap_scale, redeploy_code
+
+    dif = prices.ewm(span=macd_fast_span, adjust=False).mean() - prices.ewm(span=macd_slow_span, adjust=False).mean()
+    dea = dif.ewm(span=macd_signal_span, adjust=False).mean()
+    macd_bull = dif > dea
+
+    if macd_gate_enabled and macd_death_cross_scale < 1.0:
+        after_macd = base.where(macd_bull, base * float(macd_death_cross_scale)).copy()
+        freed_macd = (base - after_macd).clip(lower=0.0).sum(axis=1)
+        macd_gate_triggered.loc[freed_macd > 1e-6] = True
+    else:
+        after_macd = base.copy()
+        freed_macd = pd.Series(0.0, index=base.index, dtype="float64")
 
     returns = prices.pct_change(fill_method=None)
     vol = returns.rolling(vol_window).std(ddof=0) * math.sqrt(252.0)
     scale = (float(vol_cap) / vol.replace(0.0, np.nan)).clip(lower=float(floor), upper=1.0).fillna(1.0)
-    adjusted = (base * scale).copy()
-    freed = (base - adjusted).clip(lower=0.0).sum(axis=1)
-    capped_mask = freed > 1e-6
+    adjusted = (after_macd * scale).copy()
+    freed_vc = (after_macd - adjusted).clip(lower=0.0).sum(axis=1)
+    capped_mask = freed_vc > 1e-6
     vol_cap_triggered.loc[capped_mask] = True
 
-    base_sum = base.sum(axis=1)
-    valid_ratio = capped_mask & (base_sum > 1e-12)
-    vol_cap_scale.loc[valid_ratio] = (adjusted.sum(axis=1).loc[valid_ratio] / base_sum.loc[valid_ratio]).clip(0.0, 1.0)
+    after_macd_sum = after_macd.sum(axis=1)
+    valid_ratio = capped_mask & (after_macd_sum > 1e-12)
+    vol_cap_scale.loc[valid_ratio] = (adjusted.sum(axis=1).loc[valid_ratio] / after_macd_sum.loc[valid_ratio]).clip(0.0, 1.0)
+    total_freed = freed_vc + freed_macd
 
     if redeploy_enabled:
         excluded = set(NON_REDEPLOY_BOND_CODES if excluded_redeploy_codes is None else excluded_redeploy_codes)
@@ -289,17 +315,19 @@ def apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
                 & (prices[redep_cols] > ma)
                 & (vol[redep_cols] < float(vol_cap))
             )
+            if redeploy_require_macd and macd_gate_enabled:
+                elig = elig & macd_bull[redep_cols]
             rank_metric = (mom / vol[redep_cols].clip(lower=0.05)) if redeploy_rank == "sharpe" else mom
             masked = rank_metric.where(elig)
-            has_cand = masked.notna().any(axis=1) & capped_mask
+            has_cand = masked.notna().any(axis=1) & (total_freed > 1e-6)
             if has_cand.any():
                 for dt_idx, best_code in masked.loc[has_cand].idxmax(axis=1).items():
-                    add_w = float(freed.loc[dt_idx])
+                    add_w = float(total_freed.loc[dt_idx])
                     if add_w > 1e-6 and pd.notna(best_code):
                         adjusted.loc[dt_idx, str(best_code)] += add_w
                         redeploy_code.loc[dt_idx] = str(best_code)
 
-    return adjusted, vol_cap_triggered, vol_cap_scale, redeploy_code
+    return adjusted, macd_gate_triggered, vol_cap_triggered, vol_cap_scale, redeploy_code
 
 
 def apply_same_asset_rebalance_deadband_to_target_weights(
@@ -441,7 +469,7 @@ def run_default_strategy(
     slippage_rate: float = DEFAULT_SLIPPAGE_RATE,
     market_proxy: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """运行当前正式基线（threshold_hysteresis_volcap22_policybond，9 层顺序串联）。"""
+    """运行当前正式基线（threshold_hysteresis_macd_volcap22_policybond，9 层顺序串联）。"""
     del market_proxy  # 保留参数签名以兼容监控与外部调用
 
     # 第 1-2 层：25 日斜率惩罚质量分 + 滞回双池（进 5% / 出 2%）
@@ -488,15 +516,21 @@ def run_default_strategy(
             cut=DEFAULT_MA_TREND_CUT,
         )
 
-    # 第 6 层：单标的 22% 尾波上限 + 冷静趋势再配置
+    # 第 6 层：日线 MACD(12,26,9) 共振门控 + 单标的 22% 尾波上限 + 金叉冷静夏普再配置
+    macd_gate_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="macd_gate_triggered")
     vol_cap_triggered = pd.Series(False, index=target_weights.index, dtype=bool, name="vol_cap_triggered")
     vol_cap_scale = pd.Series(1.0, index=target_weights.index, dtype="float64", name="vol_cap_scale")
     calm_redeploy_code = pd.Series(pd.NA, index=target_weights.index, dtype="object", name="calm_redeploy_code")
     if DEFAULT_ASSET_VOL_CAP_ENABLED and DEFAULT_ASSET_VOL_CAP_TARGET > 0:
-        target_weights, vol_cap_triggered, vol_cap_scale, calm_redeploy_code = (
+        target_weights, macd_gate_triggered, vol_cap_triggered, vol_cap_scale, calm_redeploy_code = (
             apply_asset_vol_cap_and_calm_redeploy_to_target_weights(
                 prices,
                 target_weights,
+                macd_gate_enabled=DEFAULT_MACD_GATE_ENABLED,
+                macd_fast_span=DEFAULT_MACD_FAST_SPAN,
+                macd_slow_span=DEFAULT_MACD_SLOW_SPAN,
+                macd_signal_span=DEFAULT_MACD_SIGNAL_SPAN,
+                macd_death_cross_scale=DEFAULT_MACD_DEATH_CROSS_SCALE,
                 vol_window=DEFAULT_ASSET_VOL_CAP_WINDOW,
                 vol_cap=DEFAULT_ASSET_VOL_CAP_TARGET,
                 floor=DEFAULT_ASSET_VOL_CAP_FLOOR,
@@ -505,6 +539,7 @@ def run_default_strategy(
                 redeploy_mom_cut=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MOM_CUT,
                 redeploy_ma_window=DEFAULT_ASSET_VOL_CAP_REDEPLOY_MA_WINDOW,
                 redeploy_rank=DEFAULT_ASSET_VOL_CAP_REDEPLOY_RANK,
+                redeploy_require_macd=DEFAULT_ASSET_VOL_CAP_REDEPLOY_REQUIRE_MACD,
             )
         )
 
@@ -594,6 +629,7 @@ def run_default_strategy(
     result["rebalance_threshold_blocked"] = rebalance_deadband_blocked.reindex(result.index).fillna(False)
     result["bull_dip_triggered"] = bull_dip_triggered.reindex(result.index).fillna(False)
     result["bull_dip_code"] = bull_dip_code.reindex(result.index)
+    result["macd_gate_triggered"] = macd_gate_triggered.reindex(result.index).fillna(False)
     result["vol_cap_triggered"] = vol_cap_triggered.reindex(result.index).fillna(False)
     result["vol_cap_scale"] = vol_cap_scale.reindex(result.index).fillna(1.0)
     result["calm_redeploy_code"] = calm_redeploy_code.reindex(result.index)
