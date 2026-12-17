@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "output" / "data"
 FACTOR_DIR = ROOT / "output" / "factor"
 REPORT_DIR = ROOT / "output" / "report"
-for _d in (DATA_DIR, FACTOR_DIR, REPORT_DIR):
+MONITOR_DIR = ROOT / "output" / "monitor"
+TRADE_CALENDAR_CACHE = MONITOR_DIR / "trade_calendar_cache.csv"
+for _d in (DATA_DIR, FACTOR_DIR, REPORT_DIR, MONITOR_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------- 股票池

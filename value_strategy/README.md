@@ -1,56 +1,85 @@
-# 经典价值投资策略复现（A 股）
+# A 股纯股票选股策略（三合一超预期 M20 + 42 策略实证库）
 
-基于 akshare 免费数据，在中证 800 成分股上复现并检验 **42 个**价值/质量/异象选股策略，
-用统一、无未来函数的回测框架做横向对比。
+本项目是完全独立的 A 股纯股票量化工程（与 `momentum_backtest/` 零耦合），包含：
 
-**核心结论先说**：在 2008–2026 的中证 800 池里（随机选股中位 ≈ 11.3%）：
+- **主推实盘跟踪策略**：中证 800 **三合一超预期 M20（`surprise_triple`：营收超预期 SUR + 市值中性盈利超预期 SUE + 市值中性低换手，月度调仓等权 20 只）**
+- **自动化运维链路**：每月月初第 1 个交易日自动增量更新中证 800 行情与近期财报，并在持仓名单发生实际变动时独立推送飞书卡片
+- **完整实证底座**：在同一无未来函数框架下系统检验了 42 个经典价值/质量/异象策略
 
-1. A股大中盘的"低估值"本身不是 alpha：经典价值 20 个策略几乎全部跑不赢随机，
-   PB-ROE 残差甚至是**严格单调的反向因子**（见「第二轮分层检验」）；
-2. 第三轮起转向异象类：**PEAD/SUE 是第一个多维稳健的 alpha**（季度 19.60%、
-   胜过 100% 随机、回撤全场最浅）；
-3. **第四轮挖出第二个真 alpha：营收超预期 SUR**（季度 23.87%，与 SUE 相关性仅 0.375，
-   剔除小市值后仍 16.3%）；同轮证伪了表观很强的 Amihud 非流动性与低换手——
-   两者都是「小市值的马甲」（剔池内最小 30% 市值后崩到 10% 附近）；
-4. 小市值 41.47%（年度）不可信，是幸存者偏差的教科书案例（见第三轮结论 3）。
+## 主推策略：三合一超预期 M20（`surprise_triple`）
 
----
+### 选股与调仓规则
 
-## 快速开始
+- **股票池**：中证 800（沪深 300 + 中证 500 去重，剔除北交所与科创板，当前 639 只）
+- **三因子等权合成**（截面标准化后等权相加，取前 20 只等权配置，每只 5%）：
+  - `SUR`（营收超预期）：单季营收同比增长相对历史波动的标准化意外度
+  - `SUE_neu`（市值中性盈利超预期）：单季盈利超预期对对数市值做截面回归取残差，剥离小市值效应
+  - `低换手（市值中性）`：近 1 个月换手率取负并对市值中性化，规避高位拥挤筹码
+- **调仓节奏**：每年 1–12 月中**每月第 1 个交易日收盘后**生成目标名单，回测严格按 **`T+1` 收盘价**成交，扣除实盘费税（买 `0.15%` / 卖 `0.20%`）。
 
-```bash
-# 1. 下载数据（首次约 20 分钟，之后走本地缓存增量补齐）
-python run_download.py
+### 最新实测指标（`2012-05-28` 至 `2026-12-16`，T+1 实盘费税）
 
-# 2. 跑全部策略回测（年度调仓；--freq 可切 Q 季度 / M 月度）
-python run_backtest.py --random-trials 20
+- 年化收益：**`25.32%`**
+- 最大回撤：**`-39.04%`**
+- 夏普比率（`rf=0`）：**`1.15`**
+- 累计净值：**`26.69`**
+- 最新调仓日：`2026-12-01`（财报缓存截至 `2026-09-30` 三季报，行情缓存截至 `2026-12-16`）
 
-# 2b. 季度调仓（反转/动量/低波类因子需要更高频，年度调仓信号太旧）
-python run_backtest.py --freq Q --random-trials 20
+## 项目目录结构
 
-# 3. 因子分层检验与稳健性扫描
-python experiments/factor_tests.py
-
-# 3b. 第二轮分层检验（PB-ROE / 市赚率 / GP/A / 应计 / 资产增长）
-python experiments/factor_tests_round2.py
-
-# 3c. 第三轮分层检验（反转 / 动量 / 低波 / IVOL / Beta / SUE，季度调仓）
-python experiments/factor_tests_round3.py
-
-# 3d. 第四轮因子扫描（换手/流动性/现金流/盈利稳定性/超预期族，24 因子 + 8 合成）
-python experiments/factor_scan_round4.py
-# 3e. 第四轮候选稳健性矩阵（剔小市值 / 分段 / 月度 / 持仓数 / 3倍成本）
-python experiments/robustness_round4.py
-# 3f. 价值陷阱诊断（低估值组的行业暴露 + 剔银行地产后的表现）
-python experiments/diagnose_value_trap.py
-
-# 4. 生成图表
-python plot_results.py
+```text
+value_strategy/
+├── core/
+│   ├── config.py        # 路径、股票池、法定财报生效日与交易成本配置
+│   ├── io.py            # 原子读写（json / pkl / csv.gz）与 A 股交易日历
+│   ├── feishu.py        # 独立飞书 Webhook / 直连卡片发送模块
+│   ├── data.py          # 中证 800 成分股、日线行情、流通股本与财报下载
+│   ├── factors.py       # 无未来函数 TTM 财报对齐、SUR / SUE / 低换手等因子计算
+│   ├── strategies.py    # 42 个选股策略定义（含主推 surprise_triple）
+│   ├── backtest.py      # T+1 成交、分红再投资、双边费税回测引擎
+│   └── metrics.py       # 绩效汇总指标
+├── stock_monitor.py     # 三合一 M20 独立巡检与持仓变动飞书通知入口
+├── refresh_incremental.py # 月初自动增量刷新中证 800 行情/股本/近 2 年财报并触发通知
+├── run_download.py      # 首次全历史数据下载入口
+├── run_backtest.py      # 全策略横向回测对比入口
+├── plot_results.py      # 回测图表生成
+├── experiments/         # 历轮因子分层与稳健性检验脚本
+└── output/
+    ├── data/            # 本地行情/股本/财报/分红缓存
+    ├── monitor/         # 独立监控状态、股票中文名缓存、刷新状态与运行日志
+    └── report/          # 回测结果表与图表
 ```
 
-环境：`PYTHONPATH=/Users/bytedance/wy_test/momentum-strategy/.tools/python_packages /usr/bin/python3`
+## 常用命令
+
+```bash
+# 1. 仅查看当前三合一 M20 20 只持仓与回测指标（不发送通知）
+python3 value_strategy/stock_monitor.py --dry-run
+
+# 2. 预览发送飞书持仓卡片（不改写去重状态）
+python3 value_strategy/stock_monitor.py --preview-send
+
+# 3. 正式变动检测（仅当 20 只持仓相对上次已发状态发生变化时才推送）
+python3 value_strategy/stock_monitor.py --disable-direct-feishu
+
+# 4. 手动立即执行一次增量数据刷新 + 变动自动推送
+./scripts/refresh_stock_surprise_monthly.command --force
+
+# 5. 安装/更新本机 launchd 月初定时任务（每月 1–10 日 15:20，自动仅在首个交易日跑一次）
+./scripts/install_stock_surprise_monthly_launchd.sh
+
+# 6. 运行全 42 策略回测对比（--freq 支持 Y 年度 / Q 季度 / M 月度）
+PYTHONPATH=.tools/python_packages python3 value_strategy/run_backtest.py --freq M --top-n 20
+```
 
 ---
+
+## 42 策略实证核心结论（2008–2026，中证 800 随机中位约 11.3%）
+
+1. **低估值本身不是 A 股大中盘 Alpha**：20 个经典价值策略大多跑不赢随机，PB-ROE 残差甚至呈反向单调。
+2. **盈利超预期（PEAD / SUE）是第一个多维稳健 Alpha**：季度调仓 `19.60%`、胜过 100% 随机且回撤最浅。
+3. **营收超预期（SUR）是第二个独立真 Alpha**：季度调仓 `23.87%`，与 SUE 相关性仅 `0.375`，剔除小市值后仍稳健；而纯低换手与 Amihud 非流动性在剔除小市值后大幅衰减。
+4. **三合一合成（`SUR + SUE_neu + 低换手_neu`）**在剔除小市值偏差与扣实盘费税后综合表现最优，月度等权 20 只成为本项目实盘跟踪主策略。
 
 ## 回测纪律（防自欺的部分）
 

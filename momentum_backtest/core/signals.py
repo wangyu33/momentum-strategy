@@ -52,20 +52,6 @@ def build_asset_relative_state_percentile(
     return metric.rolling(lookback, min_periods=min_periods).apply(compute_last_percentile, raw=True)
 
 
-def build_asset_relative_volatility_percentile(
-    prices: pd.DataFrame,
-    vol_window: int = 20,
-    state_lookback: int = 252,
-    downside: bool = False,
-) -> pd.DataFrame:
-    returns = prices.pct_change(fill_method=None)
-    if downside:
-        vol = returns.where(returns < 0, 0.0).rolling(vol_window).std(ddof=0) * math.sqrt(252)
-    else:
-        vol = returns.rolling(vol_window).std(ddof=0) * math.sqrt(252)
-    return build_asset_relative_state_percentile(vol, lookback=state_lookback)
-
-
 def build_asset_own_momentum_percentile(
     prices: pd.DataFrame,
     lookback: int,
@@ -271,69 +257,6 @@ def filter_score_row_by_confirmation(
     allowed = set(confirm_valid.head(top_n).index)
     filtered = score_row.where(score_row.index.isin(allowed))
     return filtered if filtered.notna().any() else score_row
-
-
-def build_top2_close_risk_flag(
-    prices: pd.DataFrame,
-    lookback: int,
-    absolute_threshold: float = DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
-    signal_quality_method: str = "raw",
-    slope_penalty: float = 0.0,
-    volatility_penalty: float = 0.0,
-    downside_volatility_penalty: float = 0.0,
-    r2_penalty: float = 0.0,
-    volatility_state_lookback: int = 252,
-    volatility_percentile_penalty: float = 0.0,
-    downside_volatility_percentile_penalty: float = 0.0,
-    volatility_percentile_divisor: float = 0.0,
-    confirmation_lookback: int = 0,
-    confirmation_top_n: int = 0,
-    risk_codes: list[str] | None = None,
-    close_gap: float = 0.0,
-) -> pd.Series:
-    if close_gap <= 0:
-        return pd.Series(False, index=prices.index, dtype=bool)
-
-    momentum, score = build_signal_quality_score(
-        prices,
-        lookback=lookback,
-        method=signal_quality_method,
-        slope_penalty=slope_penalty,
-        volatility_penalty=volatility_penalty,
-        downside_volatility_penalty=downside_volatility_penalty,
-        r2_penalty=r2_penalty,
-        volatility_state_lookback=volatility_state_lookback,
-        volatility_percentile_penalty=volatility_percentile_penalty,
-        downside_volatility_percentile_penalty=downside_volatility_percentile_penalty,
-        volatility_percentile_divisor=volatility_percentile_divisor,
-    )
-    active_risk_codes, _ = resolve_strategy_universe(prices, risk_codes=risk_codes, defensive_codes=[])
-    if len(active_risk_codes) < 2:
-        return pd.Series(False, index=prices.index, dtype=bool)
-
-    risk_score = score[active_risk_codes]
-    risk_confirmation = None
-    if confirmation_lookback > 0 and confirmation_top_n > 0:
-        risk_confirmation = prices[active_risk_codes] / prices[active_risk_codes].shift(confirmation_lookback) - 1
-    close_flag = pd.Series(False, index=prices.index, dtype=bool, name="top2_close_risk_cap_triggered")
-    for dt_idx in prices.index:
-        score_row = risk_score.loc[dt_idx]
-        if risk_confirmation is not None:
-            score_row = filter_score_row_by_confirmation(score_row, risk_confirmation.loc[dt_idx], confirmation_top_n)
-        valid = score_row.dropna().sort_values(ascending=False)
-        if len(valid) < 2:
-            continue
-        top_asset = str(valid.index[0])
-        second_asset = str(valid.index[1])
-        top_momentum = float(momentum.loc[dt_idx, top_asset]) if pd.notna(momentum.loc[dt_idx, top_asset]) else float("nan")
-        second_momentum = float(momentum.loc[dt_idx, second_asset]) if pd.notna(momentum.loc[dt_idx, second_asset]) else float("nan")
-        if pd.isna(top_momentum) or pd.isna(second_momentum):
-            continue
-        if top_momentum <= absolute_threshold or second_momentum <= absolute_threshold:
-            continue
-        if float(valid.iloc[0] - valid.iloc[1]) <= close_gap:
-            close_flag.loc[dt_idx] = True
-    return close_flag
 
 
 def build_threshold_dual_signal(

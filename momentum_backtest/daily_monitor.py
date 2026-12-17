@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 import warnings
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -104,6 +105,8 @@ DEFAULT_FEISHU_WEBHOOK = "https://open.larkoffice.com/open-apis/bot/v2/hook/688d
 DEBUG_ENABLED = False
 WEBHOOK_RETRY_SLEEP_SECONDS = 1.5
 WEBHOOK_MAX_RETRIES = 3
+REALTIME_FETCH_MAX_RETRIES = 4
+REALTIME_FETCH_RETRY_BACKOFF_SECONDS = 2.0
 REGIME_MIN_SAMPLE_COUNT = 20
 ALLOCATION_DISPLAY_DIGITS = 1
 MONITOR_RUN_LOG = MONITOR_OUTPUT_DIR / "daily_monitor.run.log"
@@ -125,7 +128,27 @@ def log(message: str) -> None:
 
 
 def fetch_realtime_prices() -> dict[str, float]:
-    return fetch_realtime_etf_prices()
+    """抓取 ETF 实时价，失败时按固定间隔重试。
+
+    行情代理（HTTP_PROXY）间歇性断连时，单次抓取容易撞上瞬时错误；
+    重试可抓住代理恢复的那一瞬间，避免直接回退到陈旧收盘价还照常发送。
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, REALTIME_FETCH_MAX_RETRIES + 1):
+        try:
+            prices = fetch_realtime_etf_prices()
+            log(f"realtime ETF prices fetched (attempt {attempt}/{REALTIME_FETCH_MAX_RETRIES}, {len(prices)} codes)")
+            return prices
+        except Exception as exc:  # noqa: BLE001 - 实时抓取需覆盖所有网络/解析异常并重试
+            last_exc = exc
+            if attempt < REALTIME_FETCH_MAX_RETRIES:
+                log(
+                    f"realtime ETF prices fetch attempt {attempt}/{REALTIME_FETCH_MAX_RETRIES} failed: {exc}; "
+                    f"retrying after {REALTIME_FETCH_RETRY_BACKOFF_SECONDS}s"
+                )
+                time.sleep(REALTIME_FETCH_RETRY_BACKOFF_SECONDS)
+    log(f"all {REALTIME_FETCH_MAX_RETRIES} realtime ETF price fetch attempts failed: {last_exc}")
+    raise last_exc if last_exc is not None else RuntimeError("realtime ETF price fetch failed")
 
 
 def infer_delivery_slot(now: datetime) -> str | None:
@@ -348,10 +371,7 @@ def main() -> int:
         f"start strategy={args.strategy}, force={args.force}, preview_send={args.preview_send}, debug={args.debug}, "
         f"disable_direct_feishu={args.disable_direct_feishu}"
     )
-    strategy_config = build_strategy_config(args.strategy)
     webhook_url = build_webhook_url(args)
-    state_file = Path(strategy_config["state_file"])
-    log(f"state_file={state_file}")
     now = datetime.now()
     today = now.date()
     market_session_label = classify_market_session(now)
@@ -363,6 +383,10 @@ def main() -> int:
         else:
             log(f"skip non-trading day: {today}")
             return 0
+
+    strategy_config = build_strategy_config(args.strategy)
+    state_file = Path(strategy_config["state_file"])
+    log(f"state_file={state_file}")
 
     allow_same_day_close = market_session_label == "收盘后"
     close_prices = build_price_panel(
@@ -381,7 +405,7 @@ def main() -> int:
         try:
             spot_prices = fetch_realtime_prices()
         except Exception as exc:
-            log(f"failed to fetch realtime ETF prices in main, use cached closes: {exc}")
+            log(f"realtime ETF prices fetch exhausted retries, fall back to cached closes: {exc}")
             spot_prices = {}
         raw_closes = fetch_latest_raw_closes(list(strategy_config["selected_pool"]), today)
     else:

@@ -9,15 +9,6 @@ import pandas as pd
 
 try:
     from .core.config import (
-        DEFAULT_CLOSE_TOP2_GAP,
-        DEFAULT_CLOSE_TOP2_RISK_CAP,
-        DEFAULT_REGIME_MIX_OVERHEAT_DRAWDOWN_CUT,
-        DEFAULT_REGIME_MIX_OVERHEAT_HIGH_MOMENTUM_CUT,
-        DEFAULT_REGIME_MIX_OVERHEAT_MAX_EXPOSURE,
-        DEFAULT_REGIME_MIX_OVERHEAT_MOMENTUM_CUT,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_END_CUT,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_END_EXPOSURE,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_START_CUT,
         DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
         DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT,
         RISK_CODES,
@@ -25,15 +16,6 @@ try:
     )
 except ImportError:
     from core.config import (
-        DEFAULT_CLOSE_TOP2_GAP,
-        DEFAULT_CLOSE_TOP2_RISK_CAP,
-        DEFAULT_REGIME_MIX_OVERHEAT_DRAWDOWN_CUT,
-        DEFAULT_REGIME_MIX_OVERHEAT_HIGH_MOMENTUM_CUT,
-        DEFAULT_REGIME_MIX_OVERHEAT_MAX_EXPOSURE,
-        DEFAULT_REGIME_MIX_OVERHEAT_MOMENTUM_CUT,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_END_CUT,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_END_EXPOSURE,
-        DEFAULT_REGIME_MIX_PRE_OVERHEAT_START_CUT,
         DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD,
         DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT,
         RISK_CODES,
@@ -41,6 +23,8 @@ except ImportError:
     )
 
 ALLOCATION_DISPLAY_DIGITS = 1
+DEFAULT_CLOSE_TOP2_GAP = 0.005
+DEFAULT_CLOSE_TOP2_RISK_CAP = 0.70
 
 
 def momentum_bucket(value: float | None) -> str | None:
@@ -419,6 +403,20 @@ def format_suspension_note(snapshot: Any) -> str | None:
     return f"数据提示: 实时价覆盖仅 {coverage:.0%}，净值沿用最近收盘价"
 
 
+def build_snapshot_title(base_title: str, snapshot: Any) -> str:
+    if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date:
+        if getattr(snapshot, "market_session_label", None) in {"盘中", "午间休市"}:
+            return f"{base_title} {snapshot.trade_date}（盘中实时快照；持仓确认截至 {snapshot.current_holding_date}）"
+        return f"{base_title} {snapshot.trade_date}（持仓确认截至 {snapshot.current_holding_date}）"
+    return f"{base_title} {snapshot.trade_date}"
+
+
+def build_target_portfolio_label(snapshot: Any) -> str:
+    if getattr(snapshot, "market_session_label", None) in {"盘中", "午间休市"}:
+        return "今日目标组合(按当前盘中信号推演)"
+    return "今日目标组合(按今日收盘信号推演)"
+
+
 def format_market_message(snapshot: Any) -> str:
     momentum_text = format_ratio_percent(snapshot.current_momentum, digits=2)
     if snapshot.momentum_lookback_days is not None and snapshot.momentum_start_date and snapshot.momentum_end_date:
@@ -453,10 +451,7 @@ def format_market_message(snapshot: Any) -> str:
     _, market_volume_summary = format_market_volume_summary(snapshot)
     historical_regime_summary = format_historical_regime_summary(snapshot)
     suspension_note = format_suspension_note(snapshot)
-    if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date:
-        title_text = f"ETF市场热度 {snapshot.trade_date}（确认数据截至 {snapshot.current_holding_date}）"
-    else:
-        title_text = f"ETF市场热度 {snapshot.trade_date}"
+    title_text = build_snapshot_title("ETF市场热度", snapshot)
     lines = [
         title_text,
         f"交易时段: {snapshot.market_session_label or 'N/A'}",
@@ -540,15 +535,12 @@ def format_trade_message(snapshot: Any) -> str:
     else:
         today_trade_text = "无"
         today_trade_reason_text = "无"
-    if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date:
-        title_text = f"ETF交易与回撤 {snapshot.trade_date}（确认数据截至 {snapshot.current_holding_date}）"
-    else:
-        title_text = f"ETF交易与回撤 {snapshot.trade_date}"
+    title_text = build_snapshot_title("ETF交易与回撤", snapshot)
     return "\n".join(
         [
             title_text,
             f"当前确认持仓({current_holding_date_text}): {snapshot.current_portfolio}",
-            f"今日目标组合(按今日收盘信号推演): {snapshot.desired_portfolio}",
+            f"{build_target_portfolio_label(snapshot)}: {snapshot.desired_portfolio}",
             f"今日交易({today_trade_date_text}): {today_trade_text}",
             f"本次操作原因: {today_trade_reason_text}",
             f"净值: 上收({nav_date_text}) {current_nav_text} / 当前({live_nav_date_text}) {live_nav_text}{live_nav_suffix}",
@@ -588,17 +580,15 @@ def build_market_card(snapshot: Any) -> dict[str, Any]:
     if snapshot.historical_avg_ret_60_percentile is not None:
         risk_scorecard_parts[-1] += f" / 分位 {expectation_percentile_text}"
     risk_scorecard = "，".join(risk_scorecard_parts)
-    title_text = f"ETF市场热度 {snapshot.trade_date}"
-    if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date:
-        title_text = f"ETF市场热度 {snapshot.trade_date}（确认截至 {snapshot.current_holding_date}）"
+    title_text = build_snapshot_title("ETF市场热度", snapshot)
     template_map = {"低": "green", "中": "yellow", "高": "red"}
     template = template_map.get(snapshot.entry_risk_level, "blue")
     elements: list[dict[str, Any]] = [
         {
             "tag": "div",
             "fields": [
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**今日目标信号**（按今日收盘推演）\n{signal_label}"}},
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前确认持仓**\n{current_holding_label}"}},
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"**今日目标信号**（按当前盘中信号推演）\n{signal_label}" if getattr(snapshot, 'market_session_label', None) in {'盘中', '午间休市'} else f"**今日目标信号**（按今日收盘推演）\n{signal_label}"}},
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前确认持仓**（截至 {getattr(snapshot, 'current_holding_date', 'N/A')}）\n{current_holding_label}" if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date else f"**当前确认持仓**\n{current_holding_label}"}},
             ],
         },
         {"tag": "markdown", "content": f"**25日主信号动量：{format_ratio_percent(snapshot.current_momentum, digits=2)}**"},
@@ -703,9 +693,7 @@ def build_trade_card(snapshot: Any) -> dict[str, Any]:
     else:
         today_trade_text = "无"
         today_trade_reason_text = "无"
-    title_text = f"ETF交易与回撤 {snapshot.trade_date}"
-    if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date:
-        title_text = f"ETF交易与回撤 {snapshot.trade_date}（确认截至 {snapshot.current_holding_date}）"
+    title_text = build_snapshot_title("ETF交易与回撤", snapshot)
     return {
         "config": {"wide_screen_mode": True},
         "header": {
@@ -713,8 +701,8 @@ def build_trade_card(snapshot: Any) -> dict[str, Any]:
             "title": {"tag": "plain_text", "content": title_text},
         },
         "elements": [
-            {"tag": "markdown", "content": f"**当前确认持仓**\n{snapshot.current_portfolio}"},
-            {"tag": "markdown", "content": f"**今日目标组合**\n{snapshot.desired_portfolio}"},
+            {"tag": "markdown", "content": f"**当前确认持仓**（截至 {snapshot.current_holding_date}）\n{snapshot.current_portfolio}" if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date else f"**当前确认持仓**\n{snapshot.current_portfolio}"},
+            {"tag": "markdown", "content": f"**{build_target_portfolio_label(snapshot)}**\n{snapshot.desired_portfolio}"},
             {"tag": "hr"},
             {"tag": "markdown", "content": f"**今日交易**\n{today_trade_text}"},
             {"tag": "markdown", "content": f"**本次操作原因**\n{today_trade_reason_text}"},
@@ -723,7 +711,7 @@ def build_trade_card(snapshot: Any) -> dict[str, Any]:
                 "tag": "div",
                 "fields": [
                     {"is_short": True, "text": {"tag": "lark_md", "content": f"**上收净值**\n{nav_date_text} / {current_nav_text}"}},
-                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前净值**\n{live_nav_date_text} / {live_nav_text}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前盘中净值**\n{live_nav_date_text} / {live_nav_text}" if getattr(snapshot, 'market_session_label', None) in {'盘中', '午间休市'} else f"**当前净值**\n{live_nav_date_text} / {live_nav_text}"}},
                     {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前回撤**\n{current_drawdown_text}"}},
                     {"is_short": True, "text": {"tag": "lark_md", "content": f"**历史最大回撤**\n{max_drawdown_text}"}},
                 ],
