@@ -61,3 +61,6 @@ value_strategy/**/__pycache__/
 .env
 .env.local
 notify.env
+
+# Local non-strategy archive
+local_archive/
