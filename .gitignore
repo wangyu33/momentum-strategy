@@ -56,3 +56,8 @@ value_strategy/**/__pycache__/
 
 # matplotlib font cache
 .mpl/
+
+# Local notification credentials
+.env
+.env.local
+notify.env

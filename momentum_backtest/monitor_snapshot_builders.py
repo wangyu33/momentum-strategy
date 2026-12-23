@@ -14,6 +14,7 @@ try:
         build_trade_details_from_allocations,
         extract_weight_allocations,
         format_portfolio_allocations,
+        format_signed_ratio_percent,
     )
     from .monitor_snapshot import (
         build_asset_price_context,
@@ -32,6 +33,7 @@ except ImportError:
         build_trade_details_from_allocations,
         extract_weight_allocations,
         format_portfolio_allocations,
+        format_signed_ratio_percent,
     )
     from monitor_snapshot import (
         build_asset_price_context,
@@ -198,6 +200,74 @@ def build_reference_and_risk_context(
         "momentum_start_date": momentum_start_date,
         "momentum_end_date": momentum_end_date,
     }
+
+
+def compute_today_holding_return(
+    *,
+    latest_idx: pd.Timestamp,
+    confirmed_latest_idx: pd.Timestamp,
+    confirmed_prev_idx: pd.Timestamp,
+    result: pd.DataFrame,
+    close_result: pd.DataFrame,
+    prices: pd.DataFrame,
+    spot_prices: dict[str, float],
+    raw_closes: dict[str, float],
+    market_session_label: str,
+    theme_map: dict[str, str],
+    name_map: dict[str, str],
+) -> tuple[float | None, str | None]:
+    return_allocations = (
+        extract_weight_allocations(result.loc[latest_idx], prefix="return_weight_")
+        if latest_idx in result.index
+        else []
+    )
+    if not return_allocations:
+        fallback_idx = confirmed_latest_idx if confirmed_latest_idx < latest_idx else confirmed_prev_idx
+        if fallback_idx in close_result.index:
+            return_allocations = extract_weight_allocations(close_result.loc[fallback_idx], prefix="weight_")
+    if not return_allocations:
+        return 0.0, "空仓"
+
+    is_intraday = market_session_label in {"盘中", "午间休市"}
+    total_return = 0.0
+    detail_parts: list[str] = []
+    valid_legs = 0
+    for code, weight in return_allocations:
+        short_name = (theme_map.get(code) or name_map.get(code) or code).strip()
+        leg_ret: float | None = None
+        leg_note: str | None = None
+        if is_intraday:
+            spot = spot_prices.get(code)
+            prev_raw = raw_closes.get(code)
+            if (
+                spot is not None
+                and pd.notna(spot)
+                and float(spot) > 0
+                and prev_raw is not None
+                and pd.notna(prev_raw)
+                and abs(float(prev_raw)) > 1e-12
+            ):
+                candidate = float(spot) / float(prev_raw) - 1.0
+                if -0.9 < candidate < 10.0:
+                    leg_ret = candidate
+            if leg_ret is None:
+                leg_ret = 0.0
+                leg_note = f"{short_name} 0.00%(沿用收盘)"
+        else:
+            if code in prices.columns:
+                series = pd.to_numeric(prices.loc[:latest_idx, code], errors="coerce").dropna()
+                if len(series) > 1 and series.index[-1] == latest_idx and abs(float(series.iloc[-2])) > 1e-12:
+                    leg_ret = float(series.iloc[-1]) / float(series.iloc[-2]) - 1.0
+            if leg_ret is None:
+                leg_ret = 0.0
+
+        total_return += float(weight) * leg_ret
+        valid_legs += 1
+        detail_parts.append(leg_note or f"{short_name} {format_signed_ratio_percent(leg_ret, digits=2)}")
+
+    if valid_legs == 0:
+        return None, None
+    return total_return, " · ".join(detail_parts)
 
 
 def build_position_and_trade_context(
@@ -476,6 +546,19 @@ def build_signal_snapshot(
     trade_previous_allocations = position_and_trade["trade_previous_allocations"]
     trade_current_allocations = position_and_trade["trade_current_allocations"]
     confirmed_trade_details = position_and_trade["confirmed_trade_details"]
+    today_holding_return, today_holding_return_detail = compute_today_holding_return(
+        latest_idx=latest_idx,
+        confirmed_latest_idx=confirmed_latest_idx,
+        confirmed_prev_idx=confirmed_prev_idx,
+        result=result,
+        close_result=close_result,
+        prices=prices,
+        spot_prices=spot_prices,
+        raw_closes=raw_closes,
+        market_session_label=market_session_label,
+        theme_map=theme_map,
+        name_map=name_map,
+    )
     confirmed_trade_reason = build_confirmed_trade_reason(
         trade_previous_allocations=trade_previous_allocations,
         trade_current_allocations=trade_current_allocations,
@@ -624,4 +707,6 @@ def build_signal_snapshot(
         trade_details=trade_details,
         pending_trade_reason=pending_trade_reason,
         changed=changed,
+        today_holding_return=today_holding_return,
+        today_holding_return_detail=today_holding_return_detail,
     )

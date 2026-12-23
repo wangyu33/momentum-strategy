@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,7 @@ try:
         build_empty_delivery_progress,
         build_webhook_url,
         load_state,
+        load_wxpusher_config,
         normalize_delivery_progress,
         progress_is_complete,
         send_card_bundle,
@@ -47,6 +49,7 @@ except ImportError:
         build_empty_delivery_progress,
         build_webhook_url,
         load_state,
+        load_wxpusher_config,
         normalize_delivery_progress,
         progress_is_complete,
         send_card_bundle,
@@ -96,6 +99,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--preview-send", action="store_true", help="发送当前榜单但不读写去重状态。")
     parser.add_argument("--debug", action="store_true", help="输出调试日志。")
     parser.add_argument("--webhook-url", type=str, default="", help="临时指定飞书机器人 webhook。")
+    parser.add_argument("--disable-feishu", action="store_true", help="关闭飞书机器人 webhook 推送。")
+    parser.add_argument("--disable-wxpusher", action="store_true", help="关闭微信 WxPusher 推送。")
     parser.set_defaults(disable_direct_feishu=True)
     parser.add_argument("--disable-direct-feishu", dest="disable_direct_feishu", action="store_true", help="关闭直连飞书私信，仅保留 webhook（默认）。")
     parser.add_argument("--enable-direct-feishu", dest="disable_direct_feishu", action="store_false", help="开启直连飞书私信，与 webhook 并行发送。")
@@ -122,6 +127,7 @@ def load_selected_pool() -> list[dict[str, object]]:
 
 def build_board_dataframe(prices: pd.DataFrame, selected_pool: list[dict[str, object]]) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
+    latest_panel_date = prices.index.max() if not prices.empty else None
     for item in selected_pool:
         code = str(item.get("code", "")).strip()
         if not code or code not in prices.columns:
@@ -130,11 +136,17 @@ def build_board_dataframe(prices: pd.DataFrame, selected_pool: list[dict[str, ob
         if series.empty:
             continue
 
+        has_latest_daily = (
+            len(series) > 1
+            and series.index[-1] == latest_panel_date
+            and abs(float(series.iloc[-2])) > 1e-12
+        )
         row = {
             "code": code,
             "theme": str(item.get("theme", "")).strip(),
             "name": str(item.get("name", "")).strip(),
             "price": float(series.iloc[-1]),
+            "daily_return": float(series.iloc[-1] / series.iloc[-2] - 1) if has_latest_daily else float("nan"),
         }
         for window in BOARD_WINDOWS:
             row[f"mom_{window}"] = float(series.iloc[-1] / series.iloc[-1 - window] - 1) if len(series) > window else float("nan")
@@ -167,6 +179,23 @@ def format_pct(value: float) -> str:
     return f"{value * 100:.2f}%"
 
 
+def format_signed_pct(value: float) -> str:
+    if pd.isna(value):
+        return "NA"
+    pct = float(value) * 100.0
+    if abs(pct) < 0.005:
+        return "0.00%"
+    return f"{pct:+.2f}%"
+
+
+def format_colored_signed_pct(value: float) -> str:
+    text = format_signed_pct(value)
+    if text in {"NA", "0.00%"}:
+        return f"<font color='grey'>{text}</font>"
+    color = "red" if float(value) > 0 else "green"
+    return f"<font color='{color}'>{text}</font>"
+
+
 def display_width(text: str) -> int:
     width = 0
     for char in text:
@@ -179,19 +208,27 @@ def pad_display(text: str, target_width: int) -> str:
     return text + (" " * padding)
 
 
+def pad_left_display(text: str, target_width: int) -> str:
+    padding = max(target_width - display_width(text), 0)
+    return (" " * padding) + text
+
+
 def build_board_message(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) -> str:
     labels = [f"{row['code']} {row['theme']}" for _, row in board.iterrows()]
+    daily_values = [format_signed_pct(row["daily_return"]) for _, row in board.iterrows()]
     values = [
         f"{format_pct(row['mom_25'])} ({format_pct(row['mom_25_percentile'])})"
         for _, row in board.iterrows()
     ]
-    rank_width = max(2, len(str(len(board))))
+    rank_width = max(display_width("排名"), len(str(len(board))))
     label_width = max(max(display_width(label) for label in labels), 18) if labels else 18
-    value_width = max(max(display_width(value) for value in values), 8) if values else 8
+    daily_width = max(max(display_width(value) for value in daily_values), display_width("今日")) if daily_values else display_width("今日")
+    value_width = max(max(display_width(value) for value in values), display_width("25日(分位)")) if values else display_width("25日(分位)")
     header = (
-        f"{'排名':>{rank_width}}  "
+        f"{pad_left_display('排名', rank_width)}  "
         f"{pad_display('标的', label_width)}  "
-        f"{'25日':>{value_width}}"
+        f"{pad_left_display('今日', daily_width)}  "
+        f"{pad_left_display('25日(分位)', value_width)}"
     )
     divider = "-" * display_width(header)
     lines = [
@@ -203,29 +240,59 @@ def build_board_message(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) ->
     ]
     for index, row in board.iterrows():
         label = pad_display(labels[index], label_width)
+        daily_text = pad_left_display(daily_values[index], daily_width)
         value_text = values[index]
         lines.append(
-            f"{index + 1:>{rank_width}}  "
+            f"{pad_left_display(str(index + 1), rank_width)}  "
             f"{label}  "
-            f"{value_text:>{value_width}}"
+            f"{daily_text}  "
+            f"{pad_left_display(value_text, value_width)}"
         )
     return "\n".join(lines)
 
 
 def build_board_card(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) -> dict[str, object]:
-    board_fields: list[dict[str, object]] = []
+    valid_daily = pd.to_numeric(board["daily_return"], errors="coerce").dropna()
+    up_count = int((valid_daily > 0.00005).sum())
+    down_count = int((valid_daily < -0.00005).sum())
+    flat_count = int(len(valid_daily) - up_count - down_count)
+    breadth_text = (
+        f"今日 <font color='red'>红 {up_count}</font> "
+        f"<font color='grey'>/</font> "
+        f"<font color='green'>绿 {down_count}</font>"
+    )
+    if flat_count > 0:
+        breadth_text += f" <font color='grey'>/ 平 {flat_count}</font>"
+
+    board_fields: list[dict[str, object]] = [
+        {
+            "is_short": True,
+            "text": {"tag": "lark_md", "content": "<font color='grey'>排名 / 标的</font>"},
+        },
+        {
+            "is_short": True,
+            "text": {"tag": "lark_md", "content": "<font color='grey'>今日 | 25日 (分位)</font>"},
+        },
+    ]
     for index, row in board.iterrows():
+        rank_label = f"**{index + 1}. {row['theme']}**" if index < 3 else f"{index + 1}. {row['theme']}"
+        pct_text = f"({row['mom_25_percentile'] * 100:.1f}%)" if pd.notna(row["mom_25_percentile"]) else "(NA)"
         board_fields.extend(
             [
                 {
                     "is_short": True,
-                    "text": {"tag": "lark_md", "content": f"{index + 1}. {row['theme']}"},
+                    "text": {"tag": "lark_md", "content": rank_label},
                 },
                 {
                     "is_short": True,
                     "text": {
                         "tag": "lark_md",
-                        "content": f"**{format_pct(row['mom_25'])} ({format_pct(row['mom_25_percentile'])})**",
+                        "content": (
+                            f"{format_colored_signed_pct(row['daily_return'])} "
+                            f"<font color='grey'>|</font> "
+                            f"{format_colored_signed_pct(row['mom_25'])} "
+                            f"<font color='grey'>{pct_text}</font>"
+                        ),
                     },
                 },
             ]
@@ -234,10 +301,12 @@ def build_board_card(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) -> di
         {
             "tag": "markdown",
             "content": (
-                f"交易时段 {snapshot.market_session_label} | 价格口径 {snapshot.price_mode_label}  \n"
-                f"价格日期 {snapshot.latest_price_date} | 排序 25日动量降序"
+                f"<font color='grey'>{snapshot.market_session_label} · {snapshot.price_mode_label} · "
+                f"价格日期 {snapshot.latest_price_date}</font>  \n"
+                f"{breadth_text}  <font color='grey'>· 排序 25日动量降序</font>"
             ),
         },
+        {"tag": "hr"},
         {
             "tag": "div",
             "fields": board_fields,
@@ -251,6 +320,95 @@ def build_board_card(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) -> di
         },
         "elements": elements,
     }
+
+
+def _html_color_for_pct(value: float) -> str:
+    if pd.isna(value) or abs(float(value) * 100.0) < 0.005:
+        return "#6b7280"
+    return "#dc2626" if float(value) > 0 else "#16a34a"
+
+
+def build_board_wxpusher_message(snapshot: MomentumBoardSnapshot, board: pd.DataFrame) -> dict[str, str]:
+    valid_daily = pd.to_numeric(board["daily_return"], errors="coerce").dropna()
+    up_count = int((valid_daily > 0.00005).sum())
+    down_count = int((valid_daily < -0.00005).sum())
+    flat_count = int(len(valid_daily) - up_count - down_count)
+
+    badges = [
+        f"<span style='display:inline-block;padding:1px 7px;border-radius:999px;background:#fef2f2;color:#dc2626;font-size:12px;font-weight:600;'>红 {up_count}</span>",
+        f"<span style='display:inline-block;padding:1px 7px;border-radius:999px;background:#f0fdf4;color:#16a34a;font-size:12px;font-weight:600;margin-left:6px;'>绿 {down_count}</span>",
+    ]
+    if flat_count > 0:
+        badges.append(
+            f"<span style='display:inline-block;padding:1px 7px;border-radius:999px;background:#f3f4f6;color:#6b7280;font-size:12px;font-weight:600;margin-left:6px;'>平 {flat_count}</span>"
+        )
+
+    row_html_list: list[str] = []
+    for index, row in board.iterrows():
+        rank = index + 1
+        row_bg = "#ffffff" if index % 2 == 0 else "#fafafa"
+        if rank <= 3:
+            rank_badge = (
+                "<span style='display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;"
+                f"border-radius:6px;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:700;'>{rank}</span>"
+            )
+            name_style = "font-weight:700;color:#111827;"
+        else:
+            rank_badge = f"<span style='display:inline-block;width:20px;text-align:center;color:#9ca3af;font-size:12px;'>{rank}</span>"
+            name_style = "font-weight:400;color:#374151;"
+
+        daily_text = html.escape(format_signed_pct(row["daily_return"]))
+        daily_color = _html_color_for_pct(row["daily_return"])
+        mom_text = html.escape(format_signed_pct(row["mom_25"]))
+        mom_color = _html_color_for_pct(row["mom_25"])
+        pct_text = f"{row['mom_25_percentile'] * 100:.1f}%" if pd.notna(row["mom_25_percentile"]) else "NA"
+        theme_text = html.escape(str(row["theme"]))
+        code_text = html.escape(str(row["code"]))
+
+        row_html_list.append(
+            f"<tr style='background:{row_bg};border-top:1px solid #f3f4f6;'>"
+            f"<td style='padding:8px 4px 8px 8px;width:28px;vertical-align:middle;'>{rank_badge}</td>"
+            f"<td style='padding:8px 4px;vertical-align:middle;'>"
+            f"<div style='font-size:13px;{name_style}line-height:1.3;'>{theme_text}</div>"
+            f"<div style='font-size:11px;color:#9ca3af;'>{code_text}</div></td>"
+            f"<td style='padding:8px 6px;text-align:right;font-size:13px;font-weight:600;color:{daily_color};"
+            f"font-variant-numeric:tabular-nums;white-space:nowrap;'>{daily_text}</td>"
+            f"<td style='padding:8px 6px;text-align:right;font-size:13px;font-weight:700;color:{mom_color};"
+            f"font-variant-numeric:tabular-nums;white-space:nowrap;'>{mom_text}</td>"
+            f"<td style='padding:8px 8px 8px 4px;text-align:right;font-size:12px;color:#6b7280;"
+            f"font-variant-numeric:tabular-nums;white-space:nowrap;'>{pct_text}</td>"
+            "</tr>"
+        )
+
+    card_html = (
+        "<div style='max-width:560px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,\"PingFang SC\",\"Helvetica Neue\",sans-serif;"
+        "color:#111827;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;'>"
+        "<div style='background:#2563eb;color:#ffffff;padding:12px 16px;font-size:16px;font-weight:700;'>"
+        f"ETF候选池动量榜 {html.escape(snapshot.trade_date)}</div>"
+        "<div style='padding:10px 14px;background:#f9fafb;border-bottom:1px solid #eef0f3;'>"
+        f"<div style='font-size:12px;color:#6b7280;margin-bottom:6px;'>"
+        f"{html.escape(snapshot.market_session_label)} · {html.escape(snapshot.price_mode_label)} · "
+        f"价格日期 {html.escape(snapshot.latest_price_date)}</div>"
+        f"<div>{''.join(badges)}"
+        "<span style='font-size:11px;color:#9ca3af;margin-left:8px;'>按25日动量降序</span></div></div>"
+        "<table style='width:100%;border-collapse:collapse;'>"
+        "<thead><tr style='background:#ffffff;color:#9ca3af;font-size:11px;'>"
+        "<th style='padding:7px 4px 7px 8px;text-align:left;font-weight:500;'>#</th>"
+        "<th style='padding:7px 4px;text-align:left;font-weight:500;'>标的</th>"
+        "<th style='padding:7px 6px;text-align:right;font-weight:500;'>今日</th>"
+        "<th style='padding:7px 6px;text-align:right;font-weight:500;'>25日</th>"
+        "<th style='padding:7px 8px 7px 4px;text-align:right;font-weight:500;'>分位</th>"
+        "</tr></thead>"
+        f"<tbody>{''.join(row_html_list)}</tbody></table></div>"
+    )
+
+    top_label = ""
+    if not board.empty:
+        top_row = board.iloc[0]
+        top_label = f" | Top1 {top_row['theme']} {format_signed_pct(top_row['mom_25'])}"
+    short_date = snapshot.trade_date[5:] if len(snapshot.trade_date) == 10 else snapshot.trade_date
+    summary = f"ETF动量榜 {short_date} | 红{up_count}/绿{down_count}{top_label}"[:100]
+    return {"summary": summary, "html": card_html}
 
 
 def state_matches_board(state: dict[str, object], snapshot: MomentumBoardSnapshot, message: str) -> bool:
@@ -354,6 +512,7 @@ def main() -> int:
     )
     message = build_board_message(snapshot, board)
     export_board = board.copy()
+    export_board["daily_return"] = export_board["daily_return"].map(format_signed_pct)
     for column in ["mom_25"]:
         export_board[column] = export_board[column].map(format_pct)
     export_board["price"] = export_board["price"].map(lambda value: f"{value:.4f}")
@@ -362,7 +521,13 @@ def main() -> int:
     log(f"board ready: trade_date={snapshot.trade_date}, latest_price_date={snapshot.latest_price_date}, rows={len(board)}")
 
     webhook_url = build_webhook_url(args)
-    channels = build_channel_plan(disable_direct_feishu=args.disable_direct_feishu, webhook_url=webhook_url)
+    wxpusher_config = load_wxpusher_config(disable_wxpusher=args.disable_wxpusher)
+    wxpusher_messages = [build_board_wxpusher_message(snapshot, board)] if wxpusher_config is not None else None
+    channels = build_channel_plan(
+        disable_direct_feishu=args.disable_direct_feishu,
+        webhook_url=webhook_url,
+        wxpusher_enabled=wxpusher_config is not None,
+    )
     state = {} if args.preview_send else load_state(BOARD_STATE_FILE)
     if args.preview_send:
         log("preview_send mode enabled: skip state read/write and duplicate suppression")
@@ -389,6 +554,8 @@ def main() -> int:
         delivery_progress=delivery_progress,
         progress_callback=(lambda progress: save_board_state(snapshot, message, progress)) if not args.preview_send else None,
         log_fn=log,
+        wxpusher_messages=wxpusher_messages,
+        wxpusher_config=wxpusher_config,
     )
     if not args.preview_send:
         save_board_state(snapshot, message, final_progress)

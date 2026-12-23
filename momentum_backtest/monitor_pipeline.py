@@ -14,14 +14,14 @@ try:
     from .core.data import fetch_histories
     from .core.strategy import run_default_strategy
     from .core.reporting import save_outputs
-    from .core.io import write_dataframe_csv_atomic
+    from .core.io import is_trading_day, write_dataframe_csv_atomic
 except ImportError:
     from monitor_snapshot import build_market_volume_proxy_for_monitor
     from core.config import DEFAULT_FEE_RATE, DEFAULT_LOOKBACK, DEFAULT_SLIPPAGE_RATE
     from core.data import fetch_histories
     from core.strategy import run_default_strategy
     from core.reporting import save_outputs
-    from core.io import write_dataframe_csv_atomic
+    from core.io import is_trading_day, write_dataframe_csv_atomic
 
 MONITOR_HISTORY_START = pd.Timestamp("2012-01-01")
 
@@ -75,7 +75,21 @@ def build_price_panel(
     if not allow_same_day_close and today_ts in prices.index:
         prices = prices.loc[prices.index < today_ts].copy()
 
-    if include_realtime:
+    need_same_day_spot_backfill = (
+        allow_same_day_close
+        and not include_realtime
+        and is_trading_day(today)
+        and not prices.empty
+        and prices.index.max().normalize() < today_ts.normalize()
+        and bool(spot_prices)
+    )
+    if need_same_day_spot_backfill and log_fn is not None:
+        log_fn(
+            f"same-day close missing after history refresh (max={prices.index.max().date()}); "
+            f"backfill {today} from spot prices"
+        )
+
+    if include_realtime or need_same_day_spot_backfill:
         if spot_prices is None:
             try:
                 from .daily_monitor import fetch_realtime_prices  # local import to avoid cycles at module import time

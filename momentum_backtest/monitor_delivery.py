@@ -8,6 +8,7 @@ import os
 import subprocess
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -18,8 +19,71 @@ except ImportError:
 
 FEISHU_OPEN_ID = "ou_a6a198ce5e9f97430f257a04b502f49b"
 DEFAULT_FEISHU_WEBHOOK = "https://open.larkoffice.com/open-apis/bot/v2/hook/688de167-8de9-4822-aa1c-4dd723a4ace6"
+WXPUSHER_SEND_URL = "https://wxpusher.zjiecode.com/api/send/message"
+WXPUSHER_SIMPLE_PUSH_URL = "https://wxpusher.zjiecode.com/api/send/message/simple-push"
 WEBHOOK_RETRY_SLEEP_SECONDS = 1.5
 WEBHOOK_MAX_RETRIES = 3
+NOTIFY_ENV_CANDIDATES = (
+    Path(__file__).resolve().parent.parent / ".env.local",
+    Path.home() / ".config" / "momentum-strategy" / "notify.env",
+)
+
+
+@dataclass(frozen=True)
+class WxPusherConfig:
+    app_token: str = ""
+    uids: tuple[str, ...] = ()
+    topic_ids: tuple[int, ...] = ()
+    spts: tuple[str, ...] = ()
+
+
+def load_notify_env() -> None:
+    """Load KEY=VALUE notification credentials from local env files without overwriting existing env vars."""
+    for env_path in NOTIFY_ENV_CANDIDATES:
+        if not env_path.is_file():
+            continue
+        try:
+            raw_lines = env_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for raw_line in raw_lines:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+def load_wxpusher_config(*, disable_wxpusher: bool = False) -> WxPusherConfig | None:
+    if disable_wxpusher:
+        return None
+    load_notify_env()
+    raw_spts = os.getenv("WXPUSHER_SPTS", "").strip() or os.getenv("WXPUSHER_SPT", "").strip()
+    spts = tuple(item.strip() for item in raw_spts.split(",") if item.strip())
+    if spts:
+        return WxPusherConfig(spts=spts)
+    app_token = os.getenv("WXPUSHER_APP_TOKEN", "").strip()
+    raw_uids = os.getenv("WXPUSHER_UIDS", "").strip()
+    raw_topics = os.getenv("WXPUSHER_TOPIC_IDS", "").strip()
+    uids = tuple(item.strip() for item in raw_uids.split(",") if item.strip())
+    topic_ids_list: list[int] = []
+    for item in raw_topics.split(","):
+        cleaned = item.strip()
+        if cleaned.isdigit():
+            topic_ids_list.append(int(cleaned))
+    topic_ids = tuple(topic_ids_list)
+    if not app_token or (not uids and not topic_ids):
+        return None
+    return WxPusherConfig(app_token=app_token, uids=uids, topic_ids=topic_ids)
 
 
 def build_lark_cli_env() -> dict[str, str]:
@@ -63,6 +127,25 @@ def build_state_payload(
     return payload
 
 
+def build_bundle_state_payload(
+    snapshot,
+    messages: list[str],
+    delivery_progress: list[dict[str, bool]] | None = None,
+) -> dict[str, object]:
+    payload = dict(snapshot.__dict__)
+    payload["_messages"] = list(messages)
+    if len(messages) == 1:
+        payload["_monitor_message"] = messages[0]
+    elif len(messages) >= 2:
+        payload["_market_message"] = messages[0]
+        payload["_trade_message"] = messages[1]
+    if delivery_progress is not None:
+        payload["_delivery_progress_schema"] = "v2"
+    if delivery_progress is not None and any(item for item in delivery_progress):
+        payload["_delivery_progress"] = delivery_progress
+    return payload
+
+
 def write_state_payload(state_file: Path, payload: dict[str, object]) -> None:
     write_json_atomic(state_file, payload)
 
@@ -78,16 +161,35 @@ def save_state(
     write_state_payload(state_file, payload)
 
 
+def save_bundle_state(
+    snapshot,
+    state_file: Path,
+    messages: list[str],
+    delivery_progress: list[dict[str, bool]] | None = None,
+) -> None:
+    payload = build_bundle_state_payload(snapshot, messages, delivery_progress=delivery_progress)
+    write_state_payload(state_file, payload)
+
+
 def state_uses_message_cache(state: dict[str, object]) -> bool:
+    if isinstance(state.get("_messages"), list):
+        return True
     return "_market_message" in state and "_trade_message" in state
 
 
-def build_channel_plan(*, disable_direct_feishu: bool, webhook_url: str) -> list[str]:
+def build_channel_plan(
+    *,
+    disable_direct_feishu: bool,
+    webhook_url: str,
+    wxpusher_enabled: bool = False,
+) -> list[str]:
     channels: list[str] = []
     if not disable_direct_feishu:
         channels.append("direct")
     if webhook_url:
         channels.append("webhook")
+    if wxpusher_enabled:
+        channels.append("wxpusher")
     return channels
 
 
@@ -103,6 +205,20 @@ def state_matches_message_bundle(
         and state.get("_market_message") == market_message
         and state.get("_trade_message") == trade_message
     )
+
+
+def state_matches_messages(
+    state: dict[str, object],
+    snapshot,
+    messages: list[str],
+) -> bool:
+    if state.get("strategy_label") != snapshot.strategy_label or state.get("trade_date") != snapshot.trade_date:
+        return False
+    if isinstance(state.get("_messages"), list):
+        return state.get("_messages") == list(messages)
+    if len(messages) == 2:
+        return state.get("_market_message") == messages[0] and state.get("_trade_message") == messages[1]
+    return False
 
 
 def build_empty_delivery_progress(message_count: int, channels: list[str]) -> list[dict[str, bool]]:
@@ -139,7 +255,7 @@ def load_delivery_progress_for_bundle(
     messages: list[str],
     channels: list[str],
 ) -> list[dict[str, bool]]:
-    if not state_uses_message_cache(state) or not state_matches_message_bundle(state, snapshot, messages[0], messages[1]):
+    if not state_uses_message_cache(state) or not state_matches_messages(state, snapshot, messages):
         return build_empty_delivery_progress(len(messages), channels)
     raw_progress = state.get("_delivery_progress")
     if raw_progress is None:
@@ -225,6 +341,9 @@ def send_feishu_image(image_key: str) -> None:
 
 
 def build_webhook_url(args) -> str:
+    load_notify_env()
+    if getattr(args, "disable_feishu", False):
+        return ""
     return args.webhook_url or os.getenv("DAILY_MONITOR_WEBHOOK_URL", DEFAULT_FEISHU_WEBHOOK)
 
 
@@ -304,6 +423,59 @@ def send_webhook_image(image_key: str, webhook_url: str, log_fn: Callable[[str],
     _send_webhook_payload({"msg_type": "image", "content": {"image_key": image_key}}, webhook_url, log_fn=log_fn)
 
 
+def send_wxpusher_html(
+    html_content: str,
+    *,
+    summary: str,
+    config: WxPusherConfig,
+    log_fn: Callable[[str], None] | None = None,
+) -> None:
+    if config.spts:
+        target_url = WXPUSHER_SIMPLE_PUSH_URL
+        payload: dict[str, object] = {
+            "sptList": list(config.spts),
+            "content": html_content,
+            "summary": summary[:100],
+            "contentType": 2,
+        }
+    else:
+        target_url = WXPUSHER_SEND_URL
+        payload = {
+            "appToken": config.app_token,
+            "content": html_content,
+            "summary": summary[:100],
+            "contentType": 2,
+            "verifyPayType": 0,
+        }
+        if config.uids:
+            payload["uids"] = list(config.uids)
+        if config.topic_ids:
+            payload["topicIds"] = list(config.topic_ids)
+
+    last_error: Exception | None = None
+    for attempt in range(1, WEBHOOK_MAX_RETRIES + 1):
+        try:
+            body = _send_webhook_payload_via_curl(payload, target_url)
+        except Exception as exc:
+            last_error = RuntimeError(f"wxpusher send failed: {exc}")
+        else:
+            try:
+                result = json.loads(body)
+            except Exception as exc:
+                raise RuntimeError("wxpusher send failed: invalid JSON response") from exc
+            if result.get("code") == 1000 and result.get("success", True):
+                return
+            last_error = RuntimeError(
+                f"wxpusher send failed: code={result.get('code')}, msg={result.get('msg')}"
+            )
+        if attempt < WEBHOOK_MAX_RETRIES:
+            if log_fn is not None:
+                log_fn(f"wxpusher retry {attempt}/{WEBHOOK_MAX_RETRIES} after transient failure")
+            time.sleep(WEBHOOK_RETRY_SLEEP_SECONDS * attempt)
+    assert last_error is not None
+    raise last_error
+
+
 def send_message_bundle(
     messages: list[str],
     *,
@@ -371,8 +543,15 @@ def send_card_bundle(
     delivery_progress: list[dict[str, bool]] | None = None,
     progress_callback: Callable[[list[dict[str, bool]]], None] | None = None,
     log_fn: Callable[[str], None] | None = None,
+    wxpusher_messages: list[dict[str, str]] | None = None,
+    wxpusher_config: WxPusherConfig | None = None,
 ) -> list[dict[str, bool]]:
-    channels = build_channel_plan(disable_direct_feishu=disable_direct_feishu, webhook_url=webhook_url)
+    wxpusher_enabled = wxpusher_config is not None and bool(wxpusher_messages)
+    channels = build_channel_plan(
+        disable_direct_feishu=disable_direct_feishu,
+        webhook_url=webhook_url,
+        wxpusher_enabled=wxpusher_enabled,
+    )
     progress = (
         normalize_delivery_progress(delivery_progress, message_count=len(cards), channels=channels)
         if delivery_progress is not None
@@ -380,6 +559,7 @@ def send_card_bundle(
     )
     webhook_failures = 0
     direct_failures = 0
+    wxpusher_failures = 0
     for index, card in enumerate(cards):
         if log_fn is not None:
             pending_channels = [channel for channel in channels if not progress[index].get(channel, False)]
@@ -412,10 +592,40 @@ def send_card_bundle(
                     progress_callback(progress)
                 if index < len(cards) - 1:
                     time.sleep(WEBHOOK_RETRY_SLEEP_SECONDS)
+        if (
+            "wxpusher" in channels
+            and not progress[index].get("wxpusher", False)
+            and wxpusher_config is not None
+            and wxpusher_messages is not None
+            and index < len(wxpusher_messages)
+        ):
+            wx_item = wxpusher_messages[index]
+            try:
+                send_wxpusher_html(
+                    wx_item["html"],
+                    summary=wx_item["summary"],
+                    config=wxpusher_config,
+                    log_fn=log_fn,
+                )
+            except Exception as exc:
+                wxpusher_failures += 1
+                if log_fn is not None:
+                    log_fn(f"wxpusher send failed for message {index + 1}/{len(cards)}: {exc}")
+            else:
+                progress[index]["wxpusher"] = True
+                if log_fn is not None:
+                    log_fn(f"wxpusher sent message {index + 1}/{len(cards)}")
+                if progress_callback is not None:
+                    progress_callback(progress)
     if log_fn is not None:
-        log_fn(
+        summary = (
             "delivery summary: "
             f"messages={len(cards)}, direct_failures={direct_failures}, webhook_failures={webhook_failures}"
+        )
+        if wxpusher_enabled:
+            summary += f", wxpusher_failures={wxpusher_failures}"
+        log_fn(
+            summary
         )
     if channels and not any(any(item.get(channel, False) for channel in channels) for item in progress):
         raise RuntimeError("all delivery channels failed for every card")
@@ -434,6 +644,31 @@ def is_duplicate_snapshot(
             return False
         effective_channels = [] if channels is None else channels
         progress = load_delivery_progress_for_bundle(state, snapshot, [market_message, trade_message], effective_channels)
+        return progress_is_complete(progress, effective_channels)
+    return (
+        state.get("strategy_label") == snapshot.strategy_label
+        and state.get("trade_date") == snapshot.trade_date
+        and state.get("previous_portfolio") == snapshot.previous_portfolio
+        and state.get("current_holding") == snapshot.current_holding
+        and state.get("current_exposure") == snapshot.current_exposure
+        and state.get("current_portfolio") == snapshot.current_portfolio
+        and state.get("desired_holding") == snapshot.desired_holding
+        and state.get("desired_exposure") == snapshot.desired_exposure
+        and state.get("desired_portfolio") == snapshot.desired_portfolio
+    )
+
+
+def is_duplicate_bundle(
+    state: dict[str, object],
+    snapshot,
+    messages: list[str],
+    channels: list[str] | None = None,
+) -> bool:
+    if state_uses_message_cache(state):
+        if not state_matches_messages(state, snapshot, messages):
+            return False
+        effective_channels = [] if channels is None else channels
+        progress = load_delivery_progress_for_bundle(state, snapshot, messages, effective_channels)
         return progress_is_complete(progress, effective_channels)
     return (
         state.get("strategy_label") == snapshot.strategy_label

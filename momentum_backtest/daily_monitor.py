@@ -47,18 +47,18 @@ try:
         build_channel_plan,
         build_webhook_url,
         build_empty_delivery_progress,
-        is_duplicate_snapshot,
+        is_duplicate_bundle,
         load_delivery_progress_for_bundle,
         load_state,
-        save_state,
+        load_wxpusher_config,
+        save_bundle_state,
         send_card_bundle,
         state_uses_message_cache,
     )
     from .monitor_render import (
-        build_market_card,
-        build_trade_card,
-        format_market_message,
-        format_trade_message,
+        build_monitor_card,
+        build_monitor_wxpusher_message,
+        format_monitor_message,
     )
 except ImportError:
     from core.config import (
@@ -83,18 +83,18 @@ except ImportError:
         build_channel_plan,
         build_webhook_url,
         build_empty_delivery_progress,
-        is_duplicate_snapshot,
+        is_duplicate_bundle,
         load_delivery_progress_for_bundle,
         load_state,
-        save_state,
+        load_wxpusher_config,
+        save_bundle_state,
         send_card_bundle,
         state_uses_message_cache,
     )
     from monitor_render import (
-        build_market_card,
-        build_trade_card,
-        format_market_message,
-        format_trade_message,
+        build_monitor_card,
+        build_monitor_wxpusher_message,
+        format_monitor_message,
     )
 
 
@@ -161,8 +161,14 @@ def infer_delivery_slot(now: datetime) -> str | None:
     return active_slot
 
 
-def fetch_latest_raw_closes(selected_pool: list[dict[str, object]], today: date) -> dict[str, float]:
-    allow_same_day_close = should_accept_same_day_history(today)
+def fetch_latest_raw_closes(
+    selected_pool: list[dict[str, object]],
+    today: date,
+    *,
+    allow_same_day_close: bool | None = None,
+) -> dict[str, float]:
+    if allow_same_day_close is None:
+        allow_same_day_close = should_accept_same_day_history(today)
     raw_closes: dict[str, float] = {}
     for item in selected_pool:
         code = str(item.get("code", "")).strip()
@@ -277,6 +283,8 @@ class SignalSnapshot:
     trade_details: str
     pending_trade_reason: str
     changed: bool
+    today_holding_return: float | None = None
+    today_holding_return_detail: str | None = None
 
 
 def compute_snapshot(
@@ -356,9 +364,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--debug", action="store_true", help="输出调试日志到 stderr。")
     parser.add_argument("--dry-run", action="store_true", help="只构建快照并打印通知文本，不发送、不写状态；用于排查数据异常。")
     parser.add_argument("--webhook-url", type=str, default="", help="临时指定飞书机器人 webhook。")
-    parser.set_defaults(disable_direct_feishu=False)
-    parser.add_argument("--disable-direct-feishu", dest="disable_direct_feishu", action="store_true", help="关闭直连飞书私信，仅保留 webhook。")
-    parser.add_argument("--enable-direct-feishu", dest="disable_direct_feishu", action="store_false", help="开启直连飞书私信，与 webhook 并行发送（默认）。")
+    parser.add_argument("--disable-feishu", action="store_true", help="关闭飞书机器人 webhook 推送。")
+    parser.add_argument("--disable-wxpusher", action="store_true", help="关闭微信 WxPusher 推送。")
+    parser.set_defaults(disable_direct_feishu=True)
+    parser.add_argument("--disable-direct-feishu", dest="disable_direct_feishu", action="store_true", help="关闭直连飞书私信，仅保留 webhook/微信（默认）。")
+    parser.add_argument("--enable-direct-feishu", dest="disable_direct_feishu", action="store_false", help="开启直连飞书私信，与 webhook 并行发送。")
     return parser.parse_args()
 
 
@@ -389,28 +399,46 @@ def main() -> int:
     log(f"state_file={state_file}")
 
     allow_same_day_close = market_session_label == "收盘后"
-    close_prices = build_price_panel(
-        today,
-        strategy_config,
-        include_realtime=False,
-        allow_same_day_close=allow_same_day_close,
-    )
-    close_result, close_trades, _, _ = run_strategy_snapshot(close_prices, strategy_config)
-    persist_strategy_outputs(close_prices, strategy_config, close_result, close_trades)
-
     include_realtime_snapshot = should_include_realtime_snapshot(market_session_label)
-    # 收盘后仍尝试拉一份场内原始价格，只用于价格展示；
-    # 净值和回撤仍严格复用正式收盘口径，避免通知再次偏离 core。
+    # 盘中与收盘后都先拉取场内实时/收盘价，并提前准备前一交易日原始收盘价，
+    # 这样在历史 K 线接口延迟或偶发失败时，收盘后也能稳定补齐当日收盘口径。
     if include_realtime_snapshot or market_session_label == "收盘后":
         try:
             spot_prices = fetch_realtime_prices()
         except Exception as exc:
             log(f"realtime ETF prices fetch exhausted retries, fall back to cached closes: {exc}")
             spot_prices = {}
-        raw_closes = fetch_latest_raw_closes(list(strategy_config["selected_pool"]), today)
+        prev_raw_closes = fetch_latest_raw_closes(
+            list(strategy_config["selected_pool"]),
+            today,
+            allow_same_day_close=False,
+        )
     else:
         spot_prices = {}
-        raw_closes = {}
+        prev_raw_closes = {}
+
+    close_prices = build_price_panel(
+        today,
+        strategy_config,
+        include_realtime=False,
+        allow_same_day_close=allow_same_day_close,
+        spot_prices=spot_prices,
+        raw_closes=prev_raw_closes,
+        log_fn=log,
+    )
+    close_result, close_trades, _, _ = run_strategy_snapshot(close_prices, strategy_config)
+    if not args.dry_run and not args.preview_send:
+        persist_strategy_outputs(close_prices, strategy_config, close_result, close_trades)
+
+    raw_closes = prev_raw_closes
+    if market_session_label == "收盘后":
+        same_day_raw_closes = fetch_latest_raw_closes(
+            list(strategy_config["selected_pool"]),
+            today,
+            allow_same_day_close=True,
+        )
+        if same_day_raw_closes:
+            raw_closes = same_day_raw_closes
 
     snapshot_prices = build_price_panel(
         today,
@@ -419,7 +447,8 @@ def main() -> int:
         allow_same_day_close=allow_same_day_close,
         base_prices=close_prices,
         spot_prices=spot_prices,
-        raw_closes=raw_closes,
+        raw_closes=prev_raw_closes,
+        log_fn=log,
     )
     result, trades, base_target_exposure, market_proxy_context = run_strategy_snapshot(snapshot_prices, strategy_config)
     snapshot = compute_snapshot(
@@ -435,11 +464,11 @@ def main() -> int:
         now,
     )
     snapshot.delivery_slot = infer_delivery_slot(now)
-    market_message = format_market_message(snapshot)
-    trade_message = format_trade_message(snapshot)
-    market_card = build_market_card(snapshot)
-    trade_card = build_trade_card(snapshot)
-    message_bundle = [market_message, trade_message]
+    monitor_message = format_monitor_message(snapshot)
+    monitor_card = build_monitor_card(snapshot)
+    wxpusher_config = load_wxpusher_config(disable_wxpusher=args.disable_wxpusher)
+    wxpusher_messages = [build_monitor_wxpusher_message(snapshot)] if wxpusher_config is not None else None
+    message_bundle = [monitor_message]
     log(
         f"snapshot ready: trade_date={snapshot.trade_date}, session={market_session_label}, "
         f"holding={snapshot.current_holding}, desired={snapshot.desired_holding}, exposure={snapshot.current_exposure}, "
@@ -450,25 +479,26 @@ def main() -> int:
         # 用于排查「数字看着不对」这类问题，不必真的打扰订阅者。
         log("dry_run mode enabled: print messages only, no delivery, no state write")
         print("=" * 60)
-        print(market_message)
-        print("-" * 60)
-        print(trade_message)
+        print(monitor_message)
         print("=" * 60)
         return 0
 
     state = {} if args.preview_send else load_state(state_file)
-    channels = build_channel_plan(disable_direct_feishu=args.disable_direct_feishu, webhook_url=webhook_url)
+    channels = build_channel_plan(
+        disable_direct_feishu=args.disable_direct_feishu,
+        webhook_url=webhook_url,
+        wxpusher_enabled=wxpusher_config is not None,
+    )
     if args.preview_send:
         log("preview_send mode enabled: skip state read/write and duplicate suppression")
-    if not args.force and not args.preview_send and is_duplicate_snapshot(state, snapshot, market_message, trade_message, channels=channels):
+    if not args.force and not args.preview_send and is_duplicate_bundle(state, snapshot, message_bundle, channels=channels):
         if not state_uses_message_cache(state):
             # 兼容旧状态文件：第一次命中重复时顺手升级到“按消息正文去重”，
             # 避免老 schema 长期停留在基于少数字段的粗粒度比较上。
-            save_state(
+            save_bundle_state(
                 snapshot,
                 state_file,
-                market_message,
-                trade_message,
+                message_bundle,
                 delivery_progress=[{channel: True for channel in channels} for _ in range(len(message_bundle))],
             )
         for message in message_bundle:
@@ -491,25 +521,26 @@ def main() -> int:
     if args.preview_send:
         progress_callback = None
     else:
-        progress_callback = lambda progress: save_state(
+        progress_callback = lambda progress: save_bundle_state(
             snapshot,
             state_file,
-            market_message,
-            trade_message,
+            message_bundle,
             delivery_progress=progress,
         )
     final_progress = send_card_bundle(
-        [market_card, trade_card],
+        [monitor_card],
         disable_direct_feishu=args.disable_direct_feishu,
         webhook_url=webhook_url,
         delivery_progress=delivery_progress,
         progress_callback=progress_callback,
         log_fn=log,
+        wxpusher_messages=wxpusher_messages,
+        wxpusher_config=wxpusher_config,
     )
     if args.preview_send:
         log("preview_send mode complete: state file left unchanged")
     else:
-        save_state(snapshot, state_file, market_message, trade_message, delivery_progress=final_progress)
+        save_bundle_state(snapshot, state_file, message_bundle, delivery_progress=final_progress)
         log(f"state saved to {state_file}")
     return 0
 

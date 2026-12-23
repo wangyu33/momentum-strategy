@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 import pandas as pd
@@ -64,6 +65,99 @@ def format_allocation_percent(value: float) -> str:
     return text
 
 
+def format_asset_label(code: str | None, theme: str | None, name: str | None) -> str:
+    if not code:
+        return "空仓"
+    theme_text = (theme or "").strip()
+    name_text = (name or "").strip()
+    if theme_text and name_text:
+        if theme_text == name_text or theme_text in name_text:
+            return f"{name_text} ({code})"
+        if name_text in theme_text:
+            return f"{theme_text} ({code})"
+        return f"{theme_text}/{name_text} ({code})"
+    display = name_text or theme_text
+    return f"{display} ({code})" if display else str(code)
+
+
+def format_short_date(date_text: str | None) -> str:
+    if not date_text:
+        return "N/A"
+    text = str(date_text).strip()
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        return text[5:]
+    return text
+
+
+def format_signed_ratio_percent(value: float | None, digits: int = 2) -> str:
+    if value is None:
+        return "N/A"
+    normalized = 0.0 if abs(float(value)) < 5e-6 else float(value)
+    if normalized == 0.0:
+        return f"{0.0:.{digits}%}"
+    return f"{normalized:+.{digits}%}"
+
+
+def format_colored_ratio_percent(value: float | None, digits: int = 2, *, signed: bool = True) -> str:
+    text = format_signed_ratio_percent(value, digits=digits) if signed else format_ratio_percent(value, digits=digits)
+    if value is None or text == "N/A":
+        return f"<font color='grey'>{text}</font>"
+    normalized = 0.0 if abs(float(value)) < 5e-6 else float(value)
+    if normalized == 0.0:
+        return f"<font color='grey'>{text}</font>"
+    color = "red" if normalized > 0 else "green"
+    return f"<font color='{color}'>{text}</font>"
+
+
+def _style_portfolio_lines(portfolio_text: str) -> str:
+    styled: list[str] = []
+    for raw_part in str(portfolio_text).split("；"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if part == "空仓":
+            styled.append("<font color='grey'>空仓</font>")
+            continue
+        tokens = part.rsplit(" ", 1)
+        if len(tokens) == 2 and tokens[1].endswith("%"):
+            name_and_code, weight = tokens
+            if "(" in name_and_code and name_and_code.endswith(")"):
+                idx = name_and_code.rfind("(")
+                name_part = name_and_code[:idx].strip()
+                code_part = name_and_code[idx:].strip()
+                styled.append(f"{name_part} <font color='grey'>{code_part}</font> **{weight}**")
+            else:
+                styled.append(f"{name_and_code} **{weight}**")
+        else:
+            styled.append(part)
+    return "\n".join(styled) if styled else "<font color='grey'>空仓</font>"
+
+
+def _style_trade_line(raw_item: str) -> str:
+    item = raw_item.strip()
+    if item.startswith("买入 "):
+        prefix, rest = "<font color='red'>▲ 买入</font>", item[3:].strip()
+    elif item.startswith("加仓 "):
+        prefix, rest = "<font color='red'>▲ 加仓</font>", item[3:].strip()
+    elif item.startswith("卖出 "):
+        prefix, rest = "<font color='green'>▼ 卖出</font>", item[3:].strip()
+    elif item.startswith("减仓 "):
+        prefix, rest = "<font color='green'>▼ 减仓</font>", item[3:].strip()
+    else:
+        return f"• {item}"
+    tokens = rest.rsplit(" ", 1)
+    if len(tokens) == 2 and ("→" in tokens[1] or "->" in tokens[1]):
+        asset_part, transition = tokens
+        transition = transition.replace("->", "→")
+        if "(" in asset_part and asset_part.endswith(")"):
+            idx = asset_part.rfind("(")
+            name_part = asset_part[:idx].strip()
+            code_part = asset_part[idx:].strip()
+            return f"{prefix} {name_part} <font color='grey'>{code_part}</font> **{transition}**"
+        return f"{prefix} {asset_part} **{transition}**"
+    return f"{prefix} {rest}"
+
+
 def allocation_hidden_by_display(value: float) -> bool:
     return abs(float(value)) < 0.005 or format_allocation_percent(value) == format_allocation_percent(0.0)
 
@@ -111,12 +205,7 @@ def format_portfolio_allocations(
     for code, weight in allocations:
         theme = theme_map.get(code, "")
         name = name_map.get(code, "")
-        if theme and name:
-            parts.append(f"{theme} / {name} ({code}) {format_allocation_percent(weight)}")
-        elif name:
-            parts.append(f"{name} ({code}) {format_allocation_percent(weight)}")
-        else:
-            parts.append(f"{code} {format_allocation_percent(weight)}")
+        parts.append(f"{format_asset_label(code, theme, name)} {format_allocation_percent(weight)}")
     return "；".join(parts)
 
 
@@ -138,19 +227,19 @@ def build_trade_details_from_allocations(
             continue
         theme = theme_map.get(code, "")
         name = name_map.get(code, "")
-        label = f"{theme} / {name} ({code})" if theme and name else f"{name} ({code})" if name else code
+        label = format_asset_label(code, theme, name)
         current_hidden = allocation_hidden_by_display(current_weight)
         desired_hidden = allocation_hidden_by_display(desired_weight)
         current_display = format_allocation_percent(current_weight)
         desired_display = format_allocation_percent(desired_weight)
         if current_hidden and not desired_hidden:
-            parts.append(f"买入 {label} {current_display}->{desired_display}")
+            parts.append(f"买入 {label} {current_display}→{desired_display}")
         elif not current_hidden and desired_hidden:
-            parts.append(f"卖出 {label} {current_display}->{desired_display}")
+            parts.append(f"卖出 {label} {current_display}→{desired_display}")
         elif desired_weight > current_weight:
-            parts.append(f"加仓 {label} {current_display}->{desired_display}")
+            parts.append(f"加仓 {label} {current_display}→{desired_display}")
         else:
-            parts.append(f"减仓 {label} {current_display}->{desired_display}")
+            parts.append(f"减仓 {label} {current_display}→{desired_display}")
 
     trade_details = "；".join(parts) if parts else "无"
     return trade_details, trade_details != "无"
@@ -190,33 +279,29 @@ def build_confirmed_trade_reason(
         lead_code, lead_weight = trade_current_allocations[0]
         lead_theme = theme_map.get(lead_code, "")
         lead_name = name_map.get(lead_code, "")
-        lead_label = f"{lead_theme} / {lead_name} ({lead_code})" if lead_theme and lead_name else lead_code
+        lead_label = format_asset_label(lead_code, lead_theme, lead_name)
         if len(trade_current_allocations) == 1:
             if strategy_id == "default":
-                parts.append(f"主信号指向 {lead_label}，因为它在当前候选池里按 25 日信号质量排序位列第一，不是只看原始动量最大")
+                parts.append(f"主信号 {lead_label}（25日信号质量第1）")
             else:
-                parts.append(f"主信号指向 {lead_label}")
+                parts.append(f"主信号 {lead_label}")
         else:
             support_labels = []
             support_code, support_weight = trade_current_allocations[1]
             for code, weight in trade_current_allocations[1:]:
                 theme = theme_map.get(code, "")
                 name = name_map.get(code, "")
-                label = f"{theme} / {name} ({code})" if theme and name else code
+                label = format_asset_label(code, theme, name)
                 support_labels.append(f"{label} {format_allocation_percent(weight)}")
             if strategy_id == "default":
-                parts.append(
-                    f"主信号指向 {lead_label} {format_allocation_percent(lead_weight)}，因为它在风险资产里按 25 日信号质量排序位列第一，不是只看原始动量最大"
-                )
+                parts.append(f"主信号 {lead_label} {format_allocation_percent(lead_weight)}（25日信号质量第1）")
                 if support_code == "510300":
-                    parts.append(
-                        f"出现辅助仓位是因为正式基线使用 regime mix 的 core-satellite 框架，当前保留 {'、'.join(support_labels)} 作为核心仓，其余仓位分配给主信号"
-                    )
+                    parts.append(f"保留核心仓 {'、'.join(support_labels)}")
                 else:
-                    parts.append(f"不是单一满仓，保留 {'、'.join(support_labels)} 作为辅助仓位")
+                    parts.append(f"保留辅助仓 {'、'.join(support_labels)}")
             else:
-                parts.append(f"主信号指向 {lead_label} {format_allocation_percent(lead_weight)}")
-                parts.append(f"不是单一满仓，保留 {'、'.join(support_labels)} 作为辅助仓位")
+                parts.append(f"主信号 {lead_label} {format_allocation_percent(lead_weight)}")
+                parts.append(f"保留辅助仓 {'、'.join(support_labels)}")
 
     weak_trend_defensive_switch = (
         strategy_id == "default"
@@ -232,8 +317,8 @@ def build_confirmed_trade_reason(
         risk_label = describe_signal(risk_leader, risk_leader_theme, risk_leader_name)
         defensive_label = describe_signal(defensive_leader, defensive_leader_theme, defensive_leader_name)
         parts = [
-            f"风险池第一名是 {risk_label}，25日动量 {format_ratio_percent(risk_leader_momentum, digits=2)}，但未超过 {format_ratio_percent(DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD, digits=0)} 的风险持有阈值",
-            f"因此按弱趋势规则切到防守池第一名 {defensive_label}，其25日动量 {format_ratio_percent(defensive_leader_momentum, digits=2)}，目标仓位 {format_allocation_percent(desired_exposure if desired_exposure is not None else DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT)}",
+            f"风险第一 {risk_label} ({format_ratio_percent(risk_leader_momentum, digits=2)}) 未超 {format_ratio_percent(DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD, digits=0)} 阈值",
+            f"弱趋势切换防守 {defensive_label} ({format_ratio_percent(defensive_leader_momentum, digits=2)})，目标仓位 {format_allocation_percent(desired_exposure if desired_exposure is not None else DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT)}",
         ]
         if effective_momentum is not None:
             parts.append(f"策略热度 {format_ratio_percent(effective_momentum, digits=2)}")
@@ -255,53 +340,24 @@ def build_confirmed_trade_reason(
         and base_exposure - desired_exposure > 1e-12
     ):
         parts.append(
-            f"命中历史动量分位控仓，因此把总仓位从 {format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
+            f"高分位控仓 {format_allocation_percent(base_exposure)}→{format_allocation_percent(desired_exposure)}"
         )
 
     if top2_close_cap_triggered:
         close_gap = top2_close_gap if top2_close_gap is not None else DEFAULT_CLOSE_TOP2_GAP
         close_cap = top2_close_risk_cap if top2_close_risk_cap is not None else DEFAULT_CLOSE_TOP2_RISK_CAP
         parts.append(
-            f"当前前二风险资产信号质量差不超过 {format_ratio_percent(close_gap, digits=1)}，按近似并列规则先把总风险仓上限压到 {format_allocation_percent(close_cap)}"
+            f"前二信号接近(差<={format_ratio_percent(close_gap, digits=1)})，风险仓上限 {format_allocation_percent(close_cap)}"
         )
 
     if extra_cap_triggered and base_exposure is not None and desired_exposure is not None:
-        drawdown_text = format_ratio_percent(current_drawdown, digits=2) if current_drawdown is not None else "N/A"
-        momentum_text = format_ratio_percent(current_momentum, digits=2) if current_momentum is not None else "N/A"
-        effective_text = format_ratio_percent(effective_momentum, digits=2) if effective_momentum is not None else "N/A"
-        if extra_cap_reason == "pre_overheat_cap":
-            parts.append(
-                f"当前处于预减仓区：信号动量 {momentum_text}，策略热度 {effective_text}；为避免继续追高，把总仓位从 "
-                f"{format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
+        parts.append(
+            describe_extra_cap_reason(
+                extra_cap_reason,
+                base_exposure=base_exposure,
+                desired_exposure=desired_exposure,
             )
-        elif extra_cap_reason == "mid_overheat_cap":
-            parts.append(
-                f"当前进入连续过热缩放区：信号动量 {momentum_text}，策略热度 {effective_text}，当前回撤 {drawdown_text}；因此把总仓位从 "
-                f"{format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
-            )
-        elif extra_cap_reason == "overheat_cap":
-            parts.append(
-                f"当前命中过热压仓：信号动量 {momentum_text}，策略热度 {effective_text}，当前回撤 {drawdown_text}；因此把总仓位从 "
-                f"{format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
-            )
-        elif extra_cap_reason == "overheat_high_cap":
-            parts.append(
-                f"当前命中极热压仓：信号动量 {momentum_text}，策略热度 {effective_text}，当前回撤 {drawdown_text}；因此把总仓位从 "
-                f"{format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
-            )
-        elif extra_cap_reason == "stability_cap":
-            parts.append(
-                f"当前命中稳定性附加压仓：信号动量 {momentum_text}，策略热度 {effective_text}，当前回撤 {drawdown_text}；因此把总仓位从 "
-                f"{format_allocation_percent(base_exposure)} 下调到 {format_allocation_percent(desired_exposure)}"
-            )
-        else:
-            parts.append(
-                describe_extra_cap_reason(
-                    extra_cap_reason,
-                    base_exposure=base_exposure,
-                    desired_exposure=desired_exposure,
-                )
-            )
+        )
 
     return "；".join(parts) if parts else "沿用最新确认收盘组合，无额外说明"
 
@@ -332,11 +388,7 @@ def format_historical_regime_summary(snapshot: Any) -> str:
 
 
 def describe_signal(code: str | None, theme: str | None, name: str | None) -> str:
-    if not code:
-        return "空仓"
-    if theme:
-        return f"{theme} / {name} ({code})"
-    return f"{name} ({code})" if name else str(code)
+    return format_asset_label(code, theme, name)
 
 
 def format_exposure(value: float | None) -> str:
@@ -719,3 +771,605 @@ def build_trade_card(snapshot: Any) -> dict[str, Any]:
             {"tag": "markdown", "content": f"**历史最高净值**\n{peak_nav_text}"},
         ],
     }
+
+
+def _resolve_today_trade(snapshot: Any) -> tuple[str, str]:
+    today_trade_happened = (
+        snapshot.confirmed_trade_date is not None
+        and snapshot.confirmed_trade_date == snapshot.trade_date
+        and snapshot.confirmed_trade_details != "无"
+    )
+    if today_trade_happened:
+        return snapshot.confirmed_trade_details, snapshot.confirmed_trade_reason
+    if snapshot.market_session_label != "收盘后" and snapshot.changed:
+        return snapshot.trade_details, snapshot.pending_trade_reason
+    return "无", "无"
+
+
+def _collect_risk_cap_notes(snapshot: Any) -> list[str]:
+    cap_parts: list[str] = []
+    if (
+        getattr(snapshot, "selected_momentum_pct_cap_triggered", False)
+        and snapshot.base_exposure is not None
+        and snapshot.desired_exposure is not None
+    ):
+        cap_parts.append(
+            f"历史分位控仓（主信号分位 {format_ratio_percent(snapshot.selected_momentum_percentile, digits=1)}）："
+            f"{format_allocation_percent(snapshot.base_exposure)}→{format_allocation_percent(snapshot.desired_exposure)}"
+        )
+    if snapshot.top2_close_cap_triggered:
+        close_gap = snapshot.top2_close_gap if snapshot.top2_close_gap is not None else DEFAULT_CLOSE_TOP2_GAP
+        close_cap = snapshot.top2_close_risk_cap if snapshot.top2_close_risk_cap is not None else DEFAULT_CLOSE_TOP2_RISK_CAP
+        cap_parts.append(
+            f"前二信号接近（差<={format_ratio_percent(close_gap, digits=1)}），风险仓上限 {format_allocation_percent(close_cap)}"
+        )
+    if snapshot.extra_cap_triggered and snapshot.base_exposure is not None and snapshot.desired_exposure is not None:
+        cap_parts.append(
+            f"{snapshot.extra_cap_label}："
+            f"{describe_extra_cap_reason(snapshot.extra_cap_reason, base_exposure=snapshot.base_exposure, desired_exposure=snapshot.desired_exposure)}"
+        )
+    return cap_parts
+
+
+def _build_weak_trend_note(snapshot: Any) -> str | None:
+    if not (
+        getattr(snapshot, "risk_leader", None)
+        and getattr(snapshot, "defensive_leader", None)
+        and getattr(snapshot, "current_signal", None) == getattr(snapshot, "defensive_leader", None)
+        and getattr(snapshot, "risk_leader", None) != getattr(snapshot, "current_signal", None)
+        and getattr(snapshot, "risk_leader_momentum", None) is not None
+        and 0 < float(getattr(snapshot, "risk_leader_momentum")) <= DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD + 1e-12
+    ):
+        return None
+    risk_label = describe_signal(snapshot.risk_leader, snapshot.risk_leader_theme, snapshot.risk_leader_name)
+    defensive_label = describe_signal(snapshot.defensive_leader, snapshot.defensive_leader_theme, snapshot.defensive_leader_name)
+    return (
+        f"风险第一 {risk_label} ({format_ratio_percent(snapshot.risk_leader_momentum, digits=2)}) "
+        f"未超 {format_ratio_percent(DEFAULT_ABSOLUTE_MOMENTUM_THRESHOLD, digits=0)} 阈值，"
+        f"切换防守 {defensive_label} ({format_ratio_percent(snapshot.defensive_leader_momentum, digits=2)})，"
+        f"目标仓位 {format_allocation_percent(snapshot.desired_exposure or DEFAULT_WEAK_TREND_DEFENSIVE_WEIGHT)}"
+    )
+
+
+def _format_compact_footer(snapshot: Any) -> str:
+    sample_text = str(snapshot.historical_regime_count) if snapshot.historical_regime_count is not None else "N/A"
+    win_rate = format_ratio_percent(snapshot.historical_win_rate_60, digits=0)
+    avg_ret = format_ratio_percent(snapshot.historical_avg_ret_60, digits=2)
+    avg_mdd = format_ratio_percent(snapshot.historical_avg_mdd_60, digits=2)
+    ratio_20_60 = format_ratio_percent(snapshot.market_amount_ratio_20_60, digits=1)
+    ratio_5_20 = format_ratio_percent(snapshot.market_amount_ratio_5_20, digits=1)
+    return (
+        f"同类60日({sample_text}样本): 胜率{win_rate} · 均益{avg_ret} · 回撤{avg_mdd}"
+        f" | 量能 20/60={ratio_20_60} · 5/20={ratio_5_20}"
+    )
+
+
+def _format_nav_delta(snapshot: Any) -> str:
+    if (
+        snapshot.current_nav is None
+        or snapshot.live_nav is None
+        or abs(float(snapshot.current_nav)) <= 1e-12
+        or (snapshot.nav_date and snapshot.live_nav_date and snapshot.nav_date == snapshot.live_nav_date)
+    ):
+        return ""
+    return f" ({format_signed_ratio_percent(float(snapshot.live_nav) / float(snapshot.current_nav) - 1.0, digits=2)})"
+
+
+def _format_momentum_summary(snapshot: Any) -> str:
+    mom_text = format_ratio_percent(snapshot.current_momentum, digits=2)
+    parts = [f"**{mom_text}**"]
+    if (
+        snapshot.effective_momentum is not None
+        and snapshot.current_momentum is not None
+        and abs(float(snapshot.effective_momentum) - float(snapshot.current_momentum)) >= 1e-4
+    ):
+        parts.append(f"热度 {format_ratio_percent(snapshot.effective_momentum, digits=2)}")
+    pct_parts: list[str] = []
+    if snapshot.momentum_percentile is not None:
+        pct_parts.append(f"分位 {format_ratio_percent(snapshot.momentum_percentile, digits=1)}")
+    if getattr(snapshot, "selected_momentum_percentile", None) is not None:
+        pct_parts.append(f"标的 {format_ratio_percent(snapshot.selected_momentum_percentile, digits=1)}")
+    suffix = f"（{' / '.join(pct_parts)}）" if pct_parts else ""
+    return " / ".join(parts) + suffix
+
+
+def format_monitor_message(snapshot: Any) -> str:
+    session = snapshot.market_session_label or "N/A"
+    holding_date = format_short_date(snapshot.current_holding_date)
+    target_tag = "盘中推演" if session in {"盘中", "午间休市"} else "收盘推演"
+    today_trade_text, today_trade_reason_text = _resolve_today_trade(snapshot)
+    risk_text = (
+        f"{snapshot.entry_risk_score:.1f}/100 ({snapshot.entry_risk_level})"
+        if snapshot.entry_risk_score is not None and snapshot.entry_risk_level is not None
+        else "N/A"
+    )
+    advice_text = snapshot.entry_advice if snapshot.entry_advice is not None else "N/A"
+    current_nav_text = f"{snapshot.current_nav:.4f}" if snapshot.current_nav is not None else "N/A"
+    live_nav_text = f"{snapshot.live_nav:.4f}" if snapshot.live_nav is not None else "N/A"
+    nav_delta = _format_nav_delta(snapshot)
+    current_dd_text = format_ratio_percent(snapshot.current_drawdown, digits=2)
+    max_dd_text = format_ratio_percent(snapshot.max_drawdown, digits=2)
+    peak_text = (
+        f"{snapshot.peak_nav_value:.4f} ({format_short_date(snapshot.peak_nav_date)})"
+        if snapshot.peak_nav_value is not None and snapshot.peak_nav_date is not None
+        else "N/A"
+    )
+    lines = [
+        f"ETF策略监控 {snapshot.trade_date} · {session}",
+        f"当前持仓({holding_date}): {snapshot.current_portfolio}",
+        f"今日目标({target_tag}): {snapshot.desired_portfolio}",
+    ]
+    today_holding_ret = getattr(snapshot, "today_holding_return", None)
+    today_holding_detail = getattr(snapshot, "today_holding_return_detail", None)
+    if today_holding_ret is not None:
+        detail_suffix = f"（{today_holding_detail}）" if today_holding_detail else ""
+        lines.append(f"今日持仓收益: {format_signed_ratio_percent(today_holding_ret, digits=2)}{detail_suffix}")
+    lines.append(f"今日调仓: {today_trade_text if today_trade_text != '无' else '无调仓'}")
+    if today_trade_text != "无" and today_trade_reason_text and today_trade_reason_text != "无":
+        lines.append(f"调仓依据: {today_trade_reason_text}")
+    weak_note = _build_weak_trend_note(snapshot)
+    if weak_note is not None and weak_note not in today_trade_reason_text:
+        lines.append(f"弱趋势切换: {weak_note}")
+    cap_notes = _collect_risk_cap_notes(snapshot)
+    if cap_notes:
+        lines.append(f"风控动作: {'；'.join(cap_notes)}")
+    suspension_note = format_suspension_note(snapshot)
+    if suspension_note is not None:
+        lines.append(suspension_note)
+    lines.extend(
+        [
+            f"建仓风险: {risk_text} · {advice_text} | 25日动量: {_format_momentum_summary(snapshot).replace('**', '')}",
+            f"策略净值: {live_nav_text}{nav_delta}（上收 {current_nav_text}, {format_short_date(snapshot.nav_date)}）",
+            f"回撤状况: 当前 {current_dd_text} / 最大 {max_dd_text}（峰值 {peak_text}）",
+            _format_compact_footer(snapshot),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def build_monitor_card(snapshot: Any) -> dict[str, Any]:
+    session = snapshot.market_session_label or "N/A"
+    is_intraday = session in {"盘中", "午间休市"}
+    template_map = {"低": "green", "中": "yellow", "高": "red"}
+    template = template_map.get(snapshot.entry_risk_level, "blue")
+    title_text = f"ETF策略监控 {snapshot.trade_date} · {session}"
+
+    holding_date = format_short_date(snapshot.current_holding_date)
+    holding_title = (
+        f"**当前持仓** <font color='grey'>({holding_date})</font>"
+        if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date
+        else "**当前持仓**"
+    )
+    holding_body = _style_portfolio_lines(snapshot.current_portfolio)
+    target_tag = "盘中推演" if is_intraday else "收盘推演"
+    target_title = f"**今日目标** <font color='grey'>({target_tag})</font>"
+    target_body = _style_portfolio_lines(snapshot.desired_portfolio)
+
+    today_trade_text, today_trade_reason_text = _resolve_today_trade(snapshot)
+    if today_trade_text != "无":
+        trade_items = [_style_trade_line(part) for part in today_trade_text.split("；") if part.strip()]
+        trade_md = "**今日调仓**\n" + "\n".join(trade_items)
+        if today_trade_reason_text and today_trade_reason_text != "无":
+            trade_md += f"\n<font color='grey'>依据：{today_trade_reason_text}</font>"
+    else:
+        trade_md = "**今日调仓**  <font color='grey'>无调仓</font>"
+
+    if snapshot.entry_risk_score is not None and snapshot.entry_risk_level is not None:
+        score_label = f"{snapshot.entry_risk_score:.1f}/100 ({snapshot.entry_risk_level})"
+        if snapshot.entry_risk_level == "低":
+            score_styled = f"<font color='green'>{score_label}</font>"
+        elif snapshot.entry_risk_level == "高":
+            score_styled = f"<font color='red'>{score_label}</font>"
+        else:
+            score_styled = f"**{score_label}**"
+        risk_text = f"{score_styled} <font color='grey'>·</font> {snapshot.entry_advice or 'N/A'}"
+    else:
+        risk_text = "<font color='grey'>N/A</font>"
+
+    mom_parts = [format_colored_ratio_percent(snapshot.current_momentum, digits=2, signed=True)]
+    if (
+        snapshot.effective_momentum is not None
+        and snapshot.current_momentum is not None
+        and abs(float(snapshot.effective_momentum) - float(snapshot.current_momentum)) >= 1e-4
+    ):
+        mom_parts.append(f"<font color='grey'>热度</font> {format_colored_ratio_percent(snapshot.effective_momentum, digits=2, signed=True)}")
+    pct_parts: list[str] = []
+    if snapshot.momentum_percentile is not None:
+        pct_parts.append(f"分位 {format_ratio_percent(snapshot.momentum_percentile, digits=1)}")
+    if getattr(snapshot, "selected_momentum_percentile", None) is not None:
+        pct_parts.append(f"标的 {format_ratio_percent(snapshot.selected_momentum_percentile, digits=1)}")
+    pct_suffix = f" <font color='grey'>({' / '.join(pct_parts)})</font>" if pct_parts else ""
+    momentum_text = " <font color='grey'>/</font> ".join(mom_parts) + pct_suffix
+
+    current_nav_text = f"{snapshot.current_nav:.4f}" if snapshot.current_nav is not None else "N/A"
+    live_nav_text = f"{snapshot.live_nav:.4f}" if snapshot.live_nav is not None else "N/A"
+    nav_delta_styled = ""
+    if (
+        snapshot.current_nav is not None
+        and snapshot.live_nav is not None
+        and abs(float(snapshot.current_nav)) > 1e-12
+        and not (snapshot.nav_date and snapshot.live_nav_date and snapshot.nav_date == snapshot.live_nav_date)
+    ):
+        nav_ret = float(snapshot.live_nav) / float(snapshot.current_nav) - 1.0
+        nav_delta_styled = f" {format_colored_ratio_percent(nav_ret, digits=2, signed=True)}"
+    nav_title = "**策略净值** <font color='grey'>(盘中)</font>" if is_intraday else "**策略净值**"
+    nav_sub_parts: list[str] = []
+    if snapshot.nav_date and snapshot.live_nav_date and snapshot.nav_date != snapshot.live_nav_date:
+        nav_sub_parts.append(f"上收 {current_nav_text}")
+    if snapshot.peak_nav_value is not None:
+        peak_part = f"峰值 {snapshot.peak_nav_value:.4f}"
+        if not nav_sub_parts and snapshot.peak_nav_date is not None:
+            peak_part += f" ({format_short_date(snapshot.peak_nav_date)})"
+        nav_sub_parts.append(peak_part)
+    nav_sub = f"\n<font color='grey'>{' · '.join(nav_sub_parts)}</font>" if nav_sub_parts else ""
+    current_dd_text = format_ratio_percent(snapshot.current_drawdown, digits=2)
+    max_dd_text = format_ratio_percent(snapshot.max_drawdown, digits=2)
+
+    dd_ratio = snapshot.drawdown_buffer_ratio
+    if (
+        dd_ratio is None
+        and snapshot.current_drawdown is not None
+        and snapshot.max_drawdown is not None
+        and abs(float(snapshot.max_drawdown)) > 1e-12
+    ):
+        dd_ratio = abs(float(snapshot.current_drawdown)) / abs(float(snapshot.max_drawdown))
+
+    if snapshot.current_drawdown is not None and dd_ratio is not None:
+        if dd_ratio >= 0.80:
+            dd_icon = "🔴"
+            dd_ratio_line = f"\n<font color='red'>回撤进度 {dd_ratio:.1%}</font>"
+        elif dd_ratio >= 0.50:
+            dd_icon = "🟠"
+            dd_ratio_line = f"\n<font color='grey'>回撤进度 {dd_ratio:.1%}</font>"
+        else:
+            dd_icon = "🟢"
+            dd_ratio_line = f"\n<font color='grey'>回撤进度 {dd_ratio:.1%}</font>"
+        current_dd_block = f"{dd_icon} **{current_dd_text}**{dd_ratio_line}"
+    else:
+        current_dd_block = f"**{current_dd_text}**"
+
+    if snapshot.current_drawdown is not None and snapshot.max_drawdown is not None:
+        remaining_buffer = float(snapshot.current_drawdown) - float(snapshot.max_drawdown)
+        if remaining_buffer > 1e-4:
+            max_dd_sub = f"\n<font color='grey'>距极值余量 {remaining_buffer:.2%}</font>"
+        else:
+            max_dd_sub = "\n<font color='red'>已触及历史极值</font>"
+    else:
+        max_dd_sub = ""
+    max_dd_block = f"**{max_dd_text}**{max_dd_sub}"
+
+    elements: list[dict[str, Any]] = [
+        {
+            "tag": "div",
+            "fields": [
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"{holding_title}\n{holding_body}"}},
+                {"is_short": True, "text": {"tag": "lark_md", "content": f"{target_title}\n{target_body}"}},
+            ],
+        },
+    ]
+    today_holding_ret = getattr(snapshot, "today_holding_return", None)
+    today_holding_detail = getattr(snapshot, "today_holding_return_detail", None)
+    if today_holding_ret is not None:
+        ret_styled = format_colored_ratio_percent(today_holding_ret, digits=2, signed=True)
+        detail_styled = f"  <font color='grey'>({today_holding_detail})</font>" if today_holding_detail else ""
+        elements.append({"tag": "markdown", "content": f"**今日收益**  {ret_styled}{detail_styled}"})
+    elements.append(
+        {"tag": "markdown", "content": trade_md},
+    )
+
+    weak_note = _build_weak_trend_note(snapshot)
+    if weak_note is not None and weak_note not in today_trade_reason_text:
+        elements.append({"tag": "markdown", "content": f"<font color='red'>弱趋势切换</font>：{weak_note}"})
+    cap_notes = _collect_risk_cap_notes(snapshot)
+    if cap_notes:
+        elements.append({"tag": "markdown", "content": "<font color='red'>风控动作</font>：" + "；".join(cap_notes)})
+    suspension_note = format_suspension_note(snapshot)
+    if suspension_note is not None:
+        elements.append({"tag": "markdown", "content": f"⚠️ <font color='red'>{suspension_note}</font>"})
+
+    elements.extend(
+        [
+            {"tag": "hr"},
+            {
+                "tag": "div",
+                "fields": [
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**当前回撤**\n{current_dd_block}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**历史最大回撤**\n{max_dd_block}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**建仓评估**\n{risk_text}\n<font color='grey'>25日动量</font> {momentum_text}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"{nav_title}\n**{live_nav_text}**{nav_delta_styled}{nav_sub}"}},
+                ],
+            },
+            {
+                "tag": "note",
+                "elements": [{"tag": "plain_text", "content": _format_compact_footer(snapshot)}],
+            },
+        ]
+    )
+
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "template": template,
+            "title": {"tag": "plain_text", "content": title_text},
+        },
+        "elements": elements,
+    }
+
+
+def _html_color_for_number(value: float | None) -> str:
+    if value is None or abs(float(value)) < 5e-6:
+        return "#6b7280"
+    return "#dc2626" if float(value) > 0 else "#16a34a"
+
+
+def _style_portfolio_html(portfolio_text: str) -> str:
+    rows: list[str] = []
+    for raw_part in str(portfolio_text).split("；"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if part == "空仓":
+            rows.append("<div style='color:#6b7280;'>空仓</div>")
+            continue
+        tokens = part.rsplit(" ", 1)
+        if len(tokens) == 2 and tokens[1].endswith("%"):
+            name_and_code, weight = tokens
+            if "(" in name_and_code and name_and_code.endswith(")"):
+                idx = name_and_code.rfind("(")
+                name_part = html.escape(name_and_code[:idx].strip())
+                code_part = html.escape(name_and_code[idx:].strip())
+                rows.append(
+                    f"<div style='margin:2px 0;line-height:1.45;'>"
+                    f"<span style='color:#111827;font-weight:500;'>{name_part}</span> "
+                    f"<span style='color:#6b7280;font-size:12px;'>{code_part}</span> "
+                    f"<strong style='color:#111827;'>{html.escape(weight)}</strong></div>"
+                )
+            else:
+                rows.append(
+                    f"<div style='margin:2px 0;line-height:1.45;'>"
+                    f"{html.escape(name_and_code)} <strong>{html.escape(weight)}</strong></div>"
+                )
+        else:
+            rows.append(f"<div style='margin:2px 0;'>{html.escape(part)}</div>")
+    return "".join(rows) if rows else "<div style='color:#6b7280;'>空仓</div>"
+
+
+def _style_trade_html_line(raw_item: str) -> str:
+    item = raw_item.strip()
+    badge_bg, badge_fg, label, rest = "#f3f4f6", "#374151", "•", item
+    if item.startswith("买入 "):
+        badge_bg, badge_fg, label, rest = "#fef2f2", "#dc2626", "▲ 买入", item[3:].strip()
+    elif item.startswith("加仓 "):
+        badge_bg, badge_fg, label, rest = "#fef2f2", "#dc2626", "▲ 加仓", item[3:].strip()
+    elif item.startswith("卖出 "):
+        badge_bg, badge_fg, label, rest = "#f0fdf4", "#16a34a", "▼ 卖出", item[3:].strip()
+    elif item.startswith("减仓 "):
+        badge_bg, badge_fg, label, rest = "#f0fdf4", "#16a34a", "▼ 减仓", item[3:].strip()
+    badge = (
+        f"<span style='display:inline-block;padding:1px 6px;border-radius:4px;"
+        f"background:{badge_bg};color:{badge_fg};font-size:12px;font-weight:600;margin-right:6px;'>"
+        f"{label}</span>"
+    )
+    tokens = rest.rsplit(" ", 1)
+    if len(tokens) == 2 and ("→" in tokens[1] or "->" in tokens[1]):
+        asset_part, transition = tokens
+        transition = html.escape(transition.replace("->", "→"))
+        if "(" in asset_part and asset_part.endswith(")"):
+            idx = asset_part.rfind("(")
+            name_part = html.escape(asset_part[:idx].strip())
+            code_part = html.escape(asset_part[idx:].strip())
+            return (
+                f"<div style='margin:4px 0;line-height:1.5;'>{badge}"
+                f"<span style='color:#111827;'>{name_part}</span> "
+                f"<span style='color:#6b7280;font-size:12px;'>{code_part}</span> "
+                f"<strong style='color:#111827;'>{transition}</strong></div>"
+            )
+        return f"<div style='margin:4px 0;line-height:1.5;'>{badge}{html.escape(asset_part)} <strong>{transition}</strong></div>"
+    return f"<div style='margin:4px 0;line-height:1.5;'>{badge}{html.escape(rest)}</div>"
+
+
+def build_monitor_wxpusher_message(snapshot: Any) -> dict[str, str]:
+    session = snapshot.market_session_label or "N/A"
+    is_intraday = session in {"盘中", "午间休市"}
+    header_color_map = {"低": "#16a34a", "中": "#d97706", "高": "#dc2626"}
+    header_bg = header_color_map.get(snapshot.entry_risk_level, "#2563eb")
+    title_text = f"ETF策略监控 {snapshot.trade_date} · {session}"
+
+    holding_date = format_short_date(snapshot.current_holding_date)
+    holding_suffix = (
+        f" <span style='font-weight:400;color:#6b7280;'>({html.escape(holding_date)})</span>"
+        if snapshot.current_holding_date and snapshot.trade_date != snapshot.current_holding_date
+        else ""
+    )
+    target_tag = "盘中推演" if is_intraday else "收盘推演"
+
+    today_holding_ret = getattr(snapshot, "today_holding_return", None)
+    today_holding_detail = getattr(snapshot, "today_holding_return_detail", None)
+    if today_holding_ret is not None:
+        ret_color = _html_color_for_number(today_holding_ret)
+        ret_bg = "#fef2f2" if float(today_holding_ret) > 5e-6 else ("#f0fdf4" if float(today_holding_ret) < -5e-6 else "#f9fafb")
+        ret_text = format_signed_ratio_percent(today_holding_ret, digits=2)
+        detail_html = (
+            f"<span style='color:#6b7280;font-size:12px;margin-left:8px;'>({html.escape(today_holding_detail)})</span>"
+            if today_holding_detail
+            else ""
+        )
+        return_block = (
+            f"<div style='margin:12px 0;padding:10px 12px;border-radius:8px;background:{ret_bg};'>"
+            f"<span style='font-size:13px;font-weight:600;color:#374151;'>今日收益</span>"
+            f"<span style='font-size:16px;font-weight:700;color:{ret_color};margin-left:8px;"
+            f"font-variant-numeric:tabular-nums;'>{html.escape(ret_text)}</span>"
+            f"{detail_html}</div>"
+        )
+    else:
+        ret_text = ""
+        return_block = ""
+
+    today_trade_text, today_trade_reason_text = _resolve_today_trade(snapshot)
+    if today_trade_text != "无":
+        trade_rows = "".join(_style_trade_html_line(part) for part in today_trade_text.split("；") if part.strip())
+        reason_html = (
+            f"<div style='margin-top:6px;font-size:12px;color:#6b7280;line-height:1.5;'>依据：{html.escape(today_trade_reason_text)}</div>"
+            if today_trade_reason_text and today_trade_reason_text != "无"
+            else ""
+        )
+        trade_block = (
+            f"<div style='margin:12px 0;padding:10px 12px;border-radius:8px;background:#f9fafb;border:1px solid #eef0f3;'>"
+            f"<div style='font-size:13px;font-weight:600;color:#111827;margin-bottom:4px;'>今日调仓</div>"
+            f"{trade_rows}{reason_html}</div>"
+        )
+    else:
+        trade_block = (
+            "<div style='margin:10px 0;font-size:13px;color:#374151;'>"
+            "<strong style='color:#111827;'>今日调仓</strong>"
+            "<span style='display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;"
+            "background:#f3f4f6;color:#6b7280;font-size:12px;'>无调仓</span></div>"
+        )
+
+    alerts: list[str] = []
+    weak_note = _build_weak_trend_note(snapshot)
+    if weak_note is not None and weak_note not in today_trade_reason_text:
+        alerts.append(f"<strong>弱趋势切换：</strong>{html.escape(weak_note)}")
+    cap_notes = _collect_risk_cap_notes(snapshot)
+    if cap_notes:
+        alerts.append(f"<strong>风控动作：</strong>{html.escape('；'.join(cap_notes))}")
+    suspension_note = format_suspension_note(snapshot)
+    if suspension_note is not None:
+        alerts.append(f"<strong>⚠️ 停牌提示：</strong>{html.escape(suspension_note)}")
+    alert_block = "".join(
+        f"<div style='margin:8px 0;padding:8px 10px;border-radius:6px;background:#fef2f2;"
+        f"border-left:3px solid #dc2626;color:#991b1b;font-size:12px;line-height:1.5;'>{item}</div>"
+        for item in alerts
+    )
+
+    current_dd_text = format_ratio_percent(snapshot.current_drawdown, digits=2)
+    max_dd_text = format_ratio_percent(snapshot.max_drawdown, digits=2)
+    dd_ratio = snapshot.drawdown_buffer_ratio
+    if (
+        dd_ratio is None
+        and snapshot.current_drawdown is not None
+        and snapshot.max_drawdown is not None
+        and abs(float(snapshot.max_drawdown)) > 1e-12
+    ):
+        dd_ratio = abs(float(snapshot.current_drawdown)) / abs(float(snapshot.max_drawdown))
+    dd_pct_clamped = min(max(float(dd_ratio) * 100.0, 0.0), 100.0) if dd_ratio is not None else 0.0
+    if dd_ratio is not None and dd_ratio >= 0.80:
+        dd_accent, dd_bg, dd_icon = "#dc2626", "#fef2f2", "🔴"
+    elif dd_ratio is not None and dd_ratio >= 0.50:
+        dd_accent, dd_bg, dd_icon = "#d97706", "#fffbeb", "🟠"
+    else:
+        dd_accent, dd_bg, dd_icon = "#16a34a", "#f0fdf4", "🟢"
+    dd_progress_html = (
+        f"<div style='margin-top:6px;height:5px;border-radius:999px;background:#e5e7eb;overflow:hidden;'>"
+        f"<div style='width:{dd_pct_clamped:.1f}%;height:100%;background:{dd_accent};'></div></div>"
+        f"<div style='margin-top:4px;font-size:11px;color:{'#dc2626' if dd_ratio >= 0.80 else '#6b7280'};'>"
+        f"回撤进度 {dd_ratio:.1%}</div>"
+        if dd_ratio is not None
+        else ""
+    )
+    if snapshot.current_drawdown is not None and snapshot.max_drawdown is not None:
+        remaining_buffer = float(snapshot.current_drawdown) - float(snapshot.max_drawdown)
+        max_dd_sub = (
+            f"<div style='margin-top:4px;font-size:11px;color:#6b7280;'>距极值余量 {remaining_buffer:.2%}</div>"
+            if remaining_buffer > 1e-4
+            else "<div style='margin-top:4px;font-size:11px;color:#dc2626;font-weight:600;'>已触及历史极值</div>"
+        )
+    else:
+        max_dd_sub = ""
+
+    risk_color = header_color_map.get(snapshot.entry_risk_level, "#111827")
+    risk_score_html = (
+        f"<span style='color:{risk_color};font-weight:700;'>{snapshot.entry_risk_score:.1f}/100 ({html.escape(str(snapshot.entry_risk_level))})</span>"
+        f"<span style='color:#6b7280;'> · </span><span style='color:#111827;'>{html.escape(str(snapshot.entry_advice or 'N/A'))}</span>"
+        if snapshot.entry_risk_score is not None and snapshot.entry_risk_level is not None
+        else "<span style='color:#6b7280;'>N/A</span>"
+    )
+    mom_color = _html_color_for_number(snapshot.current_momentum)
+    mom_val = html.escape(format_signed_ratio_percent(snapshot.current_momentum, digits=2))
+    mom_pct_text = (
+        f" (分位 {format_ratio_percent(snapshot.momentum_percentile, digits=1)})"
+        if snapshot.momentum_percentile is not None
+        else ""
+    )
+    mom_sub_html = (
+        f"<div style='margin-top:4px;font-size:12px;color:#6b7280;'>"
+        f"25日动量 <span style='color:{mom_color};font-weight:600;'>{mom_val}</span>{html.escape(mom_pct_text)}</div>"
+    )
+
+    live_nav_text = f"{snapshot.live_nav:.4f}" if snapshot.live_nav is not None else "N/A"
+    current_nav_text = f"{snapshot.current_nav:.4f}" if snapshot.current_nav is not None else "N/A"
+    nav_delta_html = ""
+    if (
+        snapshot.current_nav is not None
+        and snapshot.live_nav is not None
+        and abs(float(snapshot.current_nav)) > 1e-12
+        and not (snapshot.nav_date and snapshot.live_nav_date and snapshot.nav_date == snapshot.live_nav_date)
+    ):
+        nav_ret = float(snapshot.live_nav) / float(snapshot.current_nav) - 1.0
+        nav_delta_html = (
+            f" <span style='font-size:12px;font-weight:600;color:{_html_color_for_number(nav_ret)};'>"
+            f"{html.escape(format_signed_ratio_percent(nav_ret, digits=2))}</span>"
+        )
+    nav_sub_parts: list[str] = []
+    if snapshot.nav_date and snapshot.live_nav_date and snapshot.nav_date != snapshot.live_nav_date:
+        nav_sub_parts.append(f"上收 {current_nav_text}")
+    if snapshot.peak_nav_value is not None:
+        peak_part = f"峰值 {snapshot.peak_nav_value:.4f}"
+        if not nav_sub_parts and snapshot.peak_nav_date is not None:
+            peak_part += f" ({format_short_date(snapshot.peak_nav_date)})"
+        nav_sub_parts.append(peak_part)
+    nav_sub_html = (
+        f"<div style='margin-top:4px;font-size:11px;color:#6b7280;'>{html.escape(' · '.join(nav_sub_parts))}</div>"
+        if nav_sub_parts
+        else ""
+    )
+
+    nav_intraday_badge = " <span style='font-weight:400;color:#6b7280;'>(盘中)</span>" if is_intraday else ""
+    card_html = (
+        "<div style='max-width:560px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,\"PingFang SC\",\"Helvetica Neue\",sans-serif;"
+        "color:#111827;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;'>"
+        f"<div style='background:{header_bg};color:#ffffff;padding:12px 16px;font-size:16px;font-weight:700;'>"
+        f"{html.escape(title_text)}</div>"
+        "<div style='padding:14px 16px;'>"
+        "<table style='width:100%;border-collapse:collapse;table-layout:fixed;'><tr>"
+        "<td style='width:50%;vertical-align:top;padding-right:8px;'>"
+        f"<div style='font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;'>当前持仓{holding_suffix}</div>"
+        f"<div style='font-size:13px;'>{_style_portfolio_html(snapshot.current_portfolio)}</div></td>"
+        "<td style='width:50%;vertical-align:top;padding-left:8px;border-left:1px solid #f3f4f6;'>"
+        f"<div style='font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;'>今日目标 "
+        f"<span style='font-weight:400;color:#6b7280;'>({target_tag})</span></div>"
+        f"<div style='font-size:13px;'>{_style_portfolio_html(snapshot.desired_portfolio)}</div></td>"
+        "</tr></table>"
+        f"{return_block}{trade_block}{alert_block}"
+        "<div style='height:1px;background:#eef0f3;margin:12px 0;'></div>"
+        "<table style='width:100%;border-collapse:separate;border-spacing:8px 8px;margin:-8px -8px 0 -8px;table-layout:fixed;'>"
+        "<tr>"
+        f"<td style='width:50%;vertical-align:top;padding:10px 12px;border-radius:8px;background:{dd_bg};border:1px solid #eef0f3;'>"
+        "<div style='font-size:12px;color:#374151;font-weight:600;'>当前回撤</div>"
+        f"<div style='margin-top:4px;font-size:18px;font-weight:700;color:#111827;font-variant-numeric:tabular-nums;'>"
+        f"{dd_icon} {html.escape(current_dd_text)}</div>{dd_progress_html}</td>"
+        "<td style='width:50%;vertical-align:top;padding:10px 12px;border-radius:8px;background:#f9fafb;border:1px solid #eef0f3;'>"
+        "<div style='font-size:12px;color:#374151;font-weight:600;'>历史最大回撤</div>"
+        f"<div style='margin-top:4px;font-size:18px;font-weight:700;color:#111827;font-variant-numeric:tabular-nums;'>"
+        f"{html.escape(max_dd_text)}</div>{max_dd_sub}</td>"
+        "</tr><tr>"
+        "<td style='width:50%;vertical-align:top;padding:10px 12px;border-radius:8px;background:#f9fafb;border:1px solid #eef0f3;'>"
+        "<div style='font-size:12px;color:#374151;font-weight:600;'>建仓评估</div>"
+        f"<div style='margin-top:4px;font-size:13px;line-height:1.4;'>{risk_score_html}</div>{mom_sub_html}</td>"
+        "<td style='width:50%;vertical-align:top;padding:10px 12px;border-radius:8px;background:#f9fafb;border:1px solid #eef0f3;'>"
+        f"<div style='font-size:12px;color:#374151;font-weight:600;'>策略净值{nav_intraday_badge}</div>"
+        f"<div style='margin-top:4px;font-size:16px;font-weight:700;color:#111827;font-variant-numeric:tabular-nums;'>"
+        f"{html.escape(live_nav_text)}{nav_delta_html}</div>{nav_sub_html}</td>"
+        "</tr></table>"
+        f"<div style='margin-top:12px;padding-top:10px;border-top:1px solid #f3f4f6;font-size:11px;color:#9ca3af;line-height:1.5;'>"
+        f"{html.escape(_format_compact_footer(snapshot))}</div>"
+        "</div></div>"
+    )
+
+    summary_parts = [f"ETF策略监控 {format_short_date(snapshot.trade_date)} {session}"]
+    if ret_text:
+        summary_parts.append(f"收益 {ret_text}")
+    summary_parts.append(f"回撤 {current_dd_text}")
+    if today_trade_text != "无":
+        summary_parts.append("有调仓")
+    return {"summary": " | ".join(summary_parts)[:100], "html": card_html}
